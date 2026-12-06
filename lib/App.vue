@@ -497,6 +497,11 @@ function status(site: Site) {
                 >pause with a nudge before entering</span
               >
             </label>
+            <label class="tick">
+              <input v-model="site.policy.grey" type="checkbox" @change="save" /><span
+                >grey out the page, so it's less tempting</span
+              >
+            </label>
             <Schedule :site="site" @save="save" />
           </article>
         </section>

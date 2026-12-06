@@ -194,6 +194,16 @@ it("lets tabs opened from a granted tab skip the nudge, keeping its deadline", a
     ),
   ).toMatchObject({ nudge: "duration" });
 });
+it("greys out every tab of a site whose current policy says so", async () => {
+  local.settings.sites[0].policy.grey = true;
+  await import("../entrypoints/background");
+  await flush();
+  const b = (globalThis as any).browser;
+  for (const tabId of [1, 2])
+    expect(b.scripting.executeScript).toHaveBeenCalledWith(
+      expect.objectContaining({ target: { tabId }, args: [true] }),
+    );
+});
 it("shows today's time in the badge and, when enabled, on the page", async () => {
   local.usage = { [day()]: { video: 65 * 60000 } };
   local.settings.show = { badge: true, page: true };

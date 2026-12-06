@@ -160,6 +160,18 @@ export default defineBackground(() => {
         })
         .catch(() => {});
     }
+    for (const tab of tabs) {
+      const site = siteFor(tab.url ?? "", settings.sites);
+      // Active tabs always get a call so a same-page navigation off the site regains color.
+      if (tab.id === undefined || (!site && !tab.active)) continue;
+      await browser.scripting
+        .executeScript({
+          target: { tabId: tab.id },
+          func: grey,
+          args: [!!site && !!policyFor(site).grey],
+        })
+        .catch(() => {});
+    }
     await browser.declarativeNetRequest.updateDynamicRules({
       removeRuleIds: (await browser.declarativeNetRequest.getDynamicRules()).map((r) => r.id),
       addRules: rules,
@@ -257,6 +269,18 @@ export default defineBackground(() => {
   });
   run();
 });
+
+// Runs inside the page: turns it greyscale, or back to color.
+function grey(on: boolean) {
+  const id = "nukoblock-grey";
+  const style = document.getElementById(id);
+  if (!on) return style?.remove();
+  if (style) return;
+  const s = document.createElement("style");
+  s.id = id;
+  s.textContent = "html{filter:grayscale(1)!important}";
+  document.documentElement.append(s);
+}
 
 // Runs inside the page: draws (or with empty text, removes) the corner timer.
 function overlay(text: string, colors: Record<string, string>) {
