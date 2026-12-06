@@ -8,6 +8,7 @@ const days = ref([1, 2, 3, 4, 5]),
   end = ref("17:00"),
   mode = ref<Policy["mode"]>("block"),
   minutes = ref(60),
+  grey = ref(false),
   error = ref(""),
   editing = ref<number | null>(null);
 const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -58,6 +59,7 @@ function add() {
       mode: mode.value,
       minutes: minutes.value,
       pause: (i === null ? props.site : props.site.windows[i]!).policy.pause,
+      grey: grey.value,
     },
   };
   const occupied = slots(w);
@@ -78,6 +80,7 @@ function edit(i: number) {
   end.value = w.end;
   mode.value = w.policy.mode;
   minutes.value = w.policy.minutes;
+  grey.value = !!w.policy.grey;
   editing.value = i;
   error.value = "";
 }
@@ -97,7 +100,8 @@ function remove(i: number) {
       <li v-for="(w, i) in site.windows" :key="i">
         <span class="grow"
           >{{ label(w) }} {{ w.start }}–{{ w.end }} → {{ w.policy.mode }}
-          {{ w.policy.mode === "limit" ? w.policy.minutes + " min" : "" }}</span
+          {{ w.policy.mode === "limit" ? w.policy.minutes + " min" : "" }}
+          {{ w.policy.grey ? "· grey" : "" }}</span
         ><button :aria-pressed="editing === i" @click="edit(i)">edit</button
         ><button class="danger" @click="remove(i)">remove</button>
       </li>
@@ -124,6 +128,7 @@ function remove(i: number) {
       <label v-if="mode === 'limit'">
         <input v-model.number="minutes" type="number" min="1" aria-label="Daily minutes" /> min
       </label>
+      <label class="tick chip"><input v-model="grey" type="checkbox" /><span>grey</span></label>
     </fieldset>
     <button class="primary" @click="add">
       {{ editing === null ? "+ add window" : "save window" }}

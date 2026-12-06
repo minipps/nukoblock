@@ -6,6 +6,7 @@ export type Policy = {
   mode: "track" | "limit" | "block";
   minutes: number;
   pause: boolean;
+  grey?: boolean;
 };
 export type Site = {
   id: string;
@@ -98,7 +99,8 @@ export function validateSettings(value: unknown): Settings {
     ["track", "limit", "block"].includes(p.mode) &&
     Number.isFinite(p.minutes) &&
     p.minutes > 0 &&
-    typeof p.pause === "boolean";
+    typeof p.pause === "boolean" &&
+    [undefined, true, false].includes(p.grey);
   if (
     s.version !== 1 ||
     !Array.isArray(s.sites) ||

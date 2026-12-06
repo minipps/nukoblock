@@ -16,6 +16,7 @@ A local-only browser extension for Chrome and Firefox that sets daily time budge
 ## How it works
 
 - Add sites from presets or paste domains/paths. New entries default to 30 min/day with an entry pause.
+- Sites can be greyed out to make them less engaging, always or only during a weekly window.
 - Weekly windows override the base budget. Overnight windows count toward the day they start.
 - Time counts for the focused tab and audible background tabs. Multiple tabs of one site count once.
 - Counting is approximate (30 s checkpoints). Stats are kept for 30 days.
