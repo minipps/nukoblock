@@ -14,6 +14,7 @@ import {
   type Settings,
   type Site,
 } from "./model";
+import { gateWatcher } from "./gate";
 import Cat from "./Cat.vue";
 import Schedule from "./Schedule.vue";
 import "./style.css";
@@ -22,7 +23,7 @@ const settings = ref<Settings>(structuredClone(defaults));
 const usage = ref<Record<string, Record<string, number>>>({});
 const input = ref(""),
   error = ref(""),
-  blocked = ref(true),
+  gate = ref<"checking" | "blocked" | "open">("checking"),
   seconds = ref(10),
   saved = ref(false),
   tab = ref<"sites" | "stats" | "look">("sites"),
@@ -121,8 +122,34 @@ const siteToday = computed(() => {
   return site ? minutes(today.value[site.id] ?? 0) : 0;
 });
 const href = (a: string) => (linkish.test(a) ? (a.includes("://") ? a : `https://${a}`) : "");
-function proceed(minutes?: number) {
-  void browser.runtime.sendMessage({ type: "continue", url: destination, minutes });
+const watcher = gateWatcher(
+  (type) => browser.runtime.sendMessage({ type, url: destination }),
+  (answer) => {
+    if (answer.blocked) gate.value = "blocked";
+    // Without a nudge the background is already sending this tab on.
+    else if (answer.nudge && (gate.value !== "open" || nudge.value !== answer.nudge)) {
+      nudge.value = answer.nudge;
+      gate.value = "open";
+      // Starts with the answer, so it never finishes before the background's own 10 seconds.
+      seconds.value = 10;
+      clearInterval(countdown);
+      countdown = setInterval(() => {
+        if (document.visibilityState === "visible") seconds.value = Math.max(0, seconds.value - 1);
+      }, 1000);
+    }
+  },
+);
+async function proceed(minutes?: number) {
+  try {
+    const result = await browser.runtime.sendMessage({
+      type: "continue",
+      url: destination,
+      minutes,
+    });
+    if (result?.blocked) gate.value = "blocked";
+  } catch {
+    watcher.recheck();
+  }
 }
 function addAlternative() {
   const text = alternative.value.trim();
@@ -154,6 +181,7 @@ const history = computed(() =>
 );
 const peak = computed(() => Math.max(60000, ...history.value.map((h) => h.ms)));
 let timer: ReturnType<typeof setInterval> | undefined;
+let countdown: ReturnType<typeof setInterval> | undefined;
 onMounted(async () => {
   const stored = await browser.storage.local.get(["settings", "usage"]);
   settings.value = validateSettings(stored.settings ?? structuredClone(defaults));
@@ -167,19 +195,19 @@ onMounted(async () => {
     addBox.value?.focus();
   }
   if (props.page === "gate") {
-    const result = await browser.runtime.sendMessage({
-      type: "pause",
-      url: destination,
-    });
-    blocked.value = result?.blocked !== false;
-    nudge.value = result?.nudge ?? "breathe";
     suggestions.value = settings.value.alternatives.toSorted(() => Math.random() - 0.5).slice(0, 3);
-    timer = setInterval(() => {
-      if (document.visibilityState === "visible") seconds.value = Math.max(0, seconds.value - 1);
-    }, 1000);
+    browser.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes.settings) watcher.recheck();
+    });
+    const tick = () => void watcher.tick(document.visibilityState === "visible");
+    timer = setInterval(tick, 1000);
+    tick();
   }
 });
-onUnmounted(() => clearInterval(timer));
+onUnmounted(() => {
+  clearInterval(timer);
+  clearInterval(countdown);
+});
 async function save() {
   await browser.storage.local.set({
     settings: validateSettings(JSON.parse(JSON.stringify(settings.value))),
@@ -253,20 +281,28 @@ function status(site: Site) {
     <main v-if="page === 'gate'" class="gate">
       <p class="bubble" role="status">
         {{
-          blocked
-            ? "Time for a little space."
-            : nudge === "feeling" && feeling
-              ? feelings[feeling]
-              : questions[nudge]
+          gate === "checking"
+            ? "One moment…"
+            : gate === "blocked"
+              ? "Time for a little space."
+              : nudge === "feeling" && feeling
+                ? feelings[feeling]
+                : questions[nudge]
         }}
       </p>
       <Cat />
       <h1 class="sr-only">Nukoblock</h1>
       <p class="dim">
         <span v-if="host">&gt; {{ host }} · {{ siteToday }} min today · </span>
-        {{ blocked ? "blocked by your current policy" : "take a moment before you decide" }}
+        {{
+          gate === "checking"
+            ? "checking…"
+            : gate === "blocked"
+              ? "blocked by your current policy"
+              : "take a moment before you decide"
+        }}
       </p>
-      <template v-if="!blocked">
+      <template v-if="gate === 'open'">
         <p v-if="nudge === 'breathe'" class="breath" aria-live="off">
           <span class="meter">{{ bar(10 - seconds, 10) }}</span>
           {{ seconds ? (seconds % 4 < 2 ? "…and out" : "breathe in…") : "ready" }}
@@ -307,7 +343,7 @@ function status(site: Site) {
       <div class="row center">
         <button class="primary" @click="leave">leave</button>
         <button
-          v-if="!blocked && nudge !== 'duration'"
+          v-if="gate === 'open' && nudge !== 'duration'"
           :disabled="nudge === 'breathe' ? seconds > 0 : nudge === 'feeling' && !feeling"
           @click="proceed()"
         >

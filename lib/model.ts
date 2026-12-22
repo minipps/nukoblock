@@ -51,10 +51,11 @@ export function normalize(input: string) {
     throw Error("Use an HTTP(S) domain or URL");
   return u.hostname.toLowerCase() + u.pathname.replace(trailingSlash, "");
 }
+// Ignores case, like the redirect rules built from the same targets.
 export function matches(url: string, target: string) {
   try {
-    const u = new URL(url),
-      t = new URL(`https://${target}`);
+    const u = new URL(url.toLowerCase()),
+      t = new URL(`https://${target.toLowerCase()}`);
     return (
       ["http:", "https:"].includes(u.protocol) &&
       (u.hostname === t.hostname || u.hostname.endsWith("." + t.hostname)) &&

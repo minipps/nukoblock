@@ -59,7 +59,7 @@ beforeEach(() => {
       onActivated: event(),
       onUpdated: event(),
       onRemoved: event(),
-      update: vi.fn<() => void>(),
+      update: vi.fn<() => Promise<void>>(async () => {}),
     },
     windows: {
       getLastFocused: async () => ({ id: 1, focused: true }),
@@ -91,7 +91,7 @@ beforeEach(() => {
     },
     permissions: { onRemoved: event() },
     action: {
-      setBadgeText: vi.fn<() => void>(),
+      setBadgeText: vi.fn<() => Promise<void>>(async () => {}),
       setBadgeBackgroundColor: vi.fn<() => void>(),
       setBadgeTextColor: vi.fn<() => void>(),
     },
@@ -218,4 +218,87 @@ it("shows today's time in the badge and, when enabled, on the page", async () =>
       args: ["1h05 / 30m today", expect.anything()],
     }),
   );
+});
+
+const openGate = async (url = "https://youtube.com/watch?v=9") => {
+  const gate = "chrome-extension://test/gate.html#" + url;
+  tabs = [{ id: 9, url: gate, active: true, windowId: 1 }];
+  await import("../entrypoints/background");
+  await flush();
+  const b = (globalThis as any).browser;
+  const handler = b.runtime.onMessage.addListener.mock.calls[0][0];
+  return { b, ask: (type: string) => handler({ type, url }, { tab: { id: 9 }, url: gate }) };
+};
+it("answers a gate while a script injection into another tab hangs", async () => {
+  local.settings.sites[0].policy.pause = true;
+  local.settings.sites.push({
+    id: "news",
+    targets: ["reddit.com"],
+    policy: { mode: "track", minutes: 30, pause: false },
+    windows: [],
+  });
+  const { b, ask } = await openGate();
+  tabs.push({ id: 7, url: "https://reddit.com/", active: true, windowId: 2 });
+  b.scripting.executeScript = vi.fn<() => Promise<unknown>>(() => new Promise(() => {}));
+  const answer = vi.fn<(value: unknown) => void>();
+  void ask("pause").then(answer);
+  for (let i = 0; i < 5; i++) await flush();
+  expect(answer).toHaveBeenCalledWith(expect.objectContaining({ blocked: false }));
+  // One call for the timer, one for grey mode.
+  expect(b.scripting.executeScript.mock.calls.length).toBeGreaterThanOrEqual(2);
+  for (const [options] of b.scripting.executeScript.mock.calls)
+    expect(options).toMatchObject({ injectImmediately: true });
+});
+it("answers a gate even when other tabs vanish mid-pass", async () => {
+  local.settings.sites[0].policy.pause = true;
+  const { b, ask } = await openGate();
+  tabs.push({ id: 7, url: "https://youtube.com/", active: true, windowId: 2 });
+  const gone = async () => {
+    throw Error("No tab with id: 7");
+  };
+  b.tabs.update = vi.fn<() => Promise<void>>(gone);
+  b.action.setBadgeText = vi.fn<() => Promise<void>>(gone);
+  expect(await ask("pause")).toMatchObject({ blocked: false });
+  expect(b.tabs.update).toHaveBeenCalled();
+  expect(b.action.setBadgeText).toHaveBeenCalled();
+});
+it("gates a path target whatever its case instead of calling it blocked", async () => {
+  local.settings.sites[0].targets = ["reddit.com/r/foo"];
+  local.settings.sites[0].policy.pause = true;
+  const { b, ask } = await openGate("https://reddit.com/r/Foo");
+  expect(await ask("pause")).toMatchObject({ blocked: false, nudge: expect.any(String) });
+  const [{ addRules }] = b.declarativeNetRequest.updateDynamicRules.mock.lastCall;
+  expect(addRules[0].condition.isUrlFilterCaseSensitive).toBe(false);
+});
+it("gives an open gate a fresh answer once the block is lifted", async () => {
+  local.settings.sites[0].policy = { mode: "block", minutes: 30, pause: true };
+  const { ask } = await openGate();
+  expect(await ask("pause")).toEqual({ blocked: true });
+  local.settings.sites[0].policy.mode = "limit";
+  expect(await ask("check")).toMatchObject({ blocked: false, nudge: expect.any(String) });
+});
+it("does not move an open gate on when its opener passes later", async () => {
+  local.settings.sites[0].policy.pause = true;
+  local.settings.nudges = ["feeling"];
+  await import("../entrypoints/background");
+  await flush();
+  const b = (globalThis as any).browser;
+  const handler = b.runtime.onMessage.addListener.mock.calls[0][0];
+  const gate = "chrome-extension://test/gate.html#";
+  const url = "https://youtube.com/watch?v=1";
+  const child = "https://youtube.com/watch?v=3";
+  tabs.push({ id: 3, url: gate + child, openerTabId: 1, windowId: 1 });
+  const sender = { tab: { id: 3, openerTabId: 1 }, url: gate + child };
+  await handler({ type: "pause", url: child }, sender);
+  await handler({ type: "pause", url }, { tab: { id: 1 }, url: gate + url });
+  await handler({ type: "continue", url }, { tab: { id: 1 }, url: gate + url });
+  expect(session.runtime.grants[1]).toBeDefined();
+  expect(await handler({ type: "check", url: child }, sender)).toMatchObject({ nudge: "feeling" });
+  expect(session.runtime.grants[3]).toBeUndefined();
+});
+it("sends a gate on when its site is no longer watched", async () => {
+  local.settings.sites = [];
+  const { b, ask } = await openGate();
+  expect(await ask("check")).toEqual({ blocked: false });
+  expect(b.tabs.update).toHaveBeenCalledWith(9, { url: "https://youtube.com/watch?v=9" });
 });
