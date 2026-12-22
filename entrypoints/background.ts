@@ -9,6 +9,8 @@ import {
   type Nudge,
 } from "../lib/model";
 
+const webUrl = /^https?:\/\//i;
+
 type Usage = Record<string, Record<string, number>>;
 type Grant = { site: string; last: number; until?: number };
 type Session = {
@@ -114,7 +116,11 @@ export default defineBackground(() => {
                   },
                 }
               : { type: "allow" },
-          condition: { regexFilter, resourceTypes: ["main_frame"] },
+          condition: {
+            regexFilter,
+            isUrlFilterCaseSensitive: false,
+            resourceTypes: ["main_frame"],
+          },
         });
         if (!blocked)
           for (const [tabId, grant] of Object.entries(session.grants))
@@ -126,6 +132,7 @@ export default defineBackground(() => {
                 condition: {
                   tabIds: [Number(tabId)],
                   regexFilter,
+                  isUrlFilterCaseSensitive: false,
                   resourceTypes: ["main_frame"],
                 },
               });
@@ -135,9 +142,10 @@ export default defineBackground(() => {
           continue;
         if (blocked || (policy.pause && session.grants[tab.id]?.site !== site.id)) {
           active.delete(site.id);
-          await browser.tabs.update(tab.id, {
-            url: browser.runtime.getURL("/gate.html") + "#" + tab.url,
-          });
+          // Fails if the tab just closed or is being dragged; the next reconcile retries.
+          await browser.tabs
+            .update(tab.id, { url: browser.runtime.getURL("/gate.html") + "#" + tab.url })
+            .catch(() => {});
         }
       }
     }
@@ -147,14 +155,18 @@ export default defineBackground(() => {
       if (!tab.active || tab.id === undefined) continue;
       const site = siteFor(tab.url ?? "", settings.sites);
       const spent = site ? short(usage[day()]?.[site.id] ?? 0) : "";
-      await browser.action.setBadgeText({ tabId: tab.id, text: settings.show.badge ? spent : "" });
+      await browser.action
+        .setBadgeText({ tabId: tab.id, text: settings.show.badge ? spent : "" })
+        .catch(() => {});
       if (!site) continue;
       const policy = policyFor(site);
       const label = policy.mode === "limit" ? `${spent} / ${short(policy.minutes * 60000)}` : spent;
+      // Not awaited: a slow page must not hold up the queue, which gates wait on for an answer.
       // Fails on tabs we just redirected or lost access to; the next reconcile retries.
-      await browser.scripting
+      void browser.scripting
         .executeScript({
           target: { tabId: tab.id },
+          injectImmediately: true,
           func: overlay,
           args: [settings.show.page ? `${label} today` : "", settings.colors],
         })
@@ -164,9 +176,10 @@ export default defineBackground(() => {
       const site = siteFor(tab.url ?? "", settings.sites);
       // Active tabs always get a call so a same-page navigation off the site regains color.
       if (tab.id === undefined || (!site && !tab.active)) continue;
-      await browser.scripting
+      void browser.scripting
         .executeScript({
           target: { tabId: tab.id },
+          injectImmediately: true,
           func: grey,
           args: [!!site && !!policyFor(site).grey],
         })
@@ -201,7 +214,12 @@ export default defineBackground(() => {
       await reconcile();
       const { settings, usage, session } = await state();
       const site = siteFor(message.url, settings.sites);
-      if (!site) return { blocked: true };
+      if (!site) {
+        // No longer watched, so there is nothing left to gate.
+        if (!webUrl.test(message.url)) return { blocked: true };
+        await browser.tabs.update(sender.tab.id, { url: message.url });
+        return { blocked: false };
+      }
       const policy = policyFor(site);
       const blocked =
         policy.mode === "block" ||
@@ -217,7 +235,8 @@ export default defineBackground(() => {
         await browser.tabs.update(id, { url: message.url });
         return { blocked: false };
       }
-      if (message.type === "pause") {
+      // "check" is an open gate asking again; unlike "pause" it never moves the tab on by itself.
+      if (message.type === "pause" || message.type === "check") {
         // Reloading the gate keeps its nudge, so the breathing wait can't be re-rolled away.
         if (session.pauses[id]?.url !== message.url) {
           const nudge = pickNudge(settings.nudges, session.lastNudge);
