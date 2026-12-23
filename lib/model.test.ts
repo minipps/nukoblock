@@ -1,10 +1,10 @@
 import { describe, it, expect } from "vitest";
 import {
   addDays,
-  bar,
   day,
   defaults,
   easesTomorrow,
+  feelings,
   hold,
   inForce,
   moreWait,
@@ -21,6 +21,7 @@ import {
   type Settings,
   type Site,
 } from "./model";
+import { faces } from "./faces";
 const site: Site = {
   id: "a",
   targets: ["youtube.com"],
@@ -53,14 +54,9 @@ describe("rules", () => {
     expect(policyFor(site, new Date(2026, 10, 14, 3)).mode).toBe("limit");
   });
 });
-describe("bar", () => {
-  it("fills proportionally and clamps", () => {
-    expect(bar(5, 10, 4)).toBe("██░░");
-    expect(bar(50, 10, 4)).toBe("████");
-    expect(bar(-1, 0, 4)).toBe("░░░░");
-  });
-});
 describe("nudges", () => {
+  it("gives the cat a face for every feeling", () =>
+    expect(Object.keys(feelings).filter((f) => !Object.hasOwn(faces, f))).toEqual([]));
   it("never repeats the last nudge when there is a choice", () => {
     for (const r of [0, 0.5, 0.99])
       expect(pickNudge(["breathe", "feeling"], "breathe", r)).toBe("feeling");

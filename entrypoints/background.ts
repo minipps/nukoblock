@@ -481,7 +481,7 @@ function warn(text: string, colors: Record<string, string>, ms: number) {
     "all:initial;position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:2147483647;pointer-events:none";
   const box = document.createElement("div");
   box.setAttribute("role", "status");
-  box.style.cssText = `font:15px/1.5 ui-monospace,Menlo,Consolas,monospace;padding:10px 16px;background:${colors.background};color:${colors.text};border:3px double ${colors.accent}`;
+  box.style.cssText = `font:15px/1.5 ui-monospace,Menlo,Consolas,monospace;padding:10px 16px;background:${colors.background};color:${colors.text};border:1px solid ${colors.accent}`;
   box.textContent = `=^.^= ${text}`;
   host.attachShadow({ mode: "open" }).append(box);
   document.documentElement.append(host);
