@@ -41,7 +41,7 @@ function nap(choice?: { from: string; to: string }) {
       need a break from the rules? nothing is paused, blocked or hidden during a nap, and time still
       counts. the cat wakes up by itself. naps start tomorrow at the earliest.
     </p>
-    <div class="row">
+    <div class="row buttons">
       <button v-for="(choice, label) in choices" :key="label" @click="nap(choice)">
         nap {{ label === "a week" ? "for a week" : label }}
       </button>

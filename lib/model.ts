@@ -288,11 +288,6 @@ function checkSites(sites: Site[]) {
   }
 }
 
-export function bar(value: number, max: number, width = 20) {
-  const filled = Math.round(Math.min(1, Math.max(0, value / (max || 1))) * width);
-  return "█".repeat(filled) + "░".repeat(width - filled);
-}
-
 // Picks a random enabled nudge, avoiding an immediate repeat when there is a choice.
 export function pickNudge(enabled: Nudge[], last?: Nudge, random = Math.random()): Nudge {
   const pool = enabled.length > 1 ? enabled.filter((n) => n !== last) : enabled;
