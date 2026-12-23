@@ -4,18 +4,40 @@ import {
   siteFor,
   policyFor,
   day,
+  dayBegan,
+  addDays,
+  inForce,
+  allowance,
+  moreWait,
+  trialDue,
   pickNudge,
   short,
+  KEEP_DAYS,
+  MORE_MINUTES,
+  VISITS,
+  type ActiveSite,
+  type Entry,
   type Nudge,
+  type Settings,
 } from "../lib/model";
+import { feedFor, type FeedRule } from "../lib/feeds";
 
 const webUrl = /^https?:\/\//i;
 
 type Usage = Record<string, Record<string, number>>;
-type Grant = { site: string; last: number; until?: number };
+type Grant = { site: string; last: number; until?: number; minutes?: number };
 type Session = {
   grants: Record<number, Grant>;
-  pauses: Record<number, { url: string; since: number; nudge: Nudge }>;
+  pauses: Record<
+    number,
+    { url: string; since: number; nudge: Nudge; site: string; ended?: number }
+  >;
+  // Extra time per site: ready once the wait is over, until when it runs out.
+  more: Record<string, { ready: number; until?: number }>;
+  // The last warning shown per tab, in minutes.
+  warned: Record<number, number>;
+  // Visits that just ran out, so the gate can say so.
+  ended: Record<number, { minutes: number; at: number }>;
   lastNudge?: Nudge;
   active: string[];
   checkpoint: number;
@@ -28,34 +50,47 @@ export default defineBackground(() => {
     return next;
   }
   async function state() {
-    const local = await browser.storage.local.get(["settings", "usage"]);
+    const local = await browser.storage.local.get(["settings", "usage", "log"]);
     const stored = await browser.storage.session.get("runtime");
     return {
       settings: validateSettings(local.settings ?? structuredClone(defaults)),
       usage: (local.usage as Usage) ?? {},
-      session: (stored.runtime as Session) ?? {
+      log: (local.log as Entry[]) ?? [],
+      session: {
         grants: {},
         pauses: {},
+        more: {},
+        warned: {},
+        ended: {},
         active: [],
         checkpoint: Date.now(),
-      },
+        ...(stored.runtime as Partial<Session>),
+      } as Session,
     };
   }
+  // Milliseconds left for a site today, counting any extra time. Nothing left means blocked.
+  function leftFor(site: ActiveSite, usage: Usage, session: Session, now: number) {
+    return Math.max(
+      allowance(policyFor(site), usage[day()]?.[site.id] ?? 0),
+      (session.more[site.id]?.until ?? 0) - now,
+    );
+  }
   async function reconcile() {
-    const { settings, usage, session } = await state();
+    const { settings, usage, log, session } = await state();
     const now = Date.now();
+    const sites = inForce(settings);
+    const logged = log.length;
     const gap = now - session.checkpoint;
     // shortcut: delayed checkpoints are discarded to avoid charging sleep, use platform suspend events if exact accounting becomes necessary.
     const elapsed = gap >= 0 && gap <= 60000 ? gap : 0;
     if (elapsed) {
-      const midnight = new Date();
-      midnight.setHours(0, 0, 0, 0);
+      const began = dayBegan().getTime();
       for (const id of session.active) {
-        const current = Math.min(elapsed, now - midnight.getTime());
+        const current = Math.min(elapsed, now - began);
         const today = (usage[day()] ??= {});
         today[id] = (today[id] ?? 0) + current;
         if (elapsed > current) {
-          const previous = (usage[day(new Date(midnight.getTime() - 1))] ??= {});
+          const previous = (usage[day(new Date(began - 1))] ??= {});
           previous[id] = (previous[id] ?? 0) + elapsed - current;
         }
       }
@@ -65,11 +100,15 @@ export default defineBackground(() => {
     const idle = await browser.idle.queryState(300);
     const active = new Set<string>();
     for (const tab of tabs) {
-      const site = siteFor(tab.url ?? "", settings.sites);
+      const site = siteFor(tab.url ?? "", sites);
+      // Someone who walked away from a silent page isn't using it; a playing video may well be watched.
       if (
         site &&
         idle !== "locked" &&
-        ((tab.active && tab.windowId === focus.id && focus.focused) ||
+        ((tab.active &&
+          tab.windowId === focus.id &&
+          focus.focused &&
+          (idle === "active" || tab.audible)) ||
           (tab.audible && !tab.mutedInfo?.muted))
       ) {
         active.add(site.id);
@@ -82,24 +121,37 @@ export default defineBackground(() => {
         !tabs.some((t) => t.id === Number(key)) ||
         now - grant.last >= 300000 ||
         now >= (grant.until ?? Infinity)
-      )
+      ) {
+        if (grant.minutes && now >= (grant.until ?? Infinity))
+          session.ended[Number(key)] = { minutes: grant.minutes, at: now };
         delete session.grants[Number(key)];
-    for (const key of Object.keys(session.pauses))
-      if (!tabs.some((t) => t.id === Number(key))) delete session.pauses[Number(key)];
-    const cutoff = new Date();
-    cutoff.setDate(cutoff.getDate() - 29);
-    for (const date of Object.keys(usage)) if (date < day(cutoff)) delete usage[date];
+      }
+    // Closing the gate or going elsewhere from it is walking away, whether or not "leave" was used.
+    for (const [key, pause] of Object.entries(session.pauses)) {
+      const tab = tabs.find((t) => t.id === Number(key));
+      if (tab && (!tab.url || tab.url === pause.url || tab.url === gateUrl(pause.url))) continue;
+      log.push({ t: now, site: pause.site, kind: "leave", nudge: pause.nudge });
+      delete session.pauses[Number(key)];
+    }
+    for (const [key, more] of Object.entries(session.more))
+      // Extra time that nobody picked up is dropped, so a wait can't be saved for later.
+      if (now >= (more.until ?? more.ready + 600000)) delete session.more[key];
+    for (const record of [session.warned, session.ended])
+      for (const key of Object.keys(record))
+        if (!tabs.some((t) => t.id === Number(key))) delete record[Number(key)];
+    const cutoff = addDays(1 - KEEP_DAYS);
+    for (const date of Object.keys(usage)) if (date < cutoff) delete usage[date];
+    const kept = log.filter((e) => day(new Date(e.t)) >= cutoff);
     const rules: Parameters<
       typeof browser.declarativeNetRequest.updateDynamicRules
     >[0]["addRules"] = [];
     const allowances: typeof rules = [];
     let id = 1,
       allowId = 100000;
-    for (const site of settings.sites) {
+    for (const site of sites) {
       const policy = policyFor(site);
-      const blocked =
-        policy.mode === "block" ||
-        (policy.mode === "limit" && (usage[day()]?.[site.id] ?? 0) >= policy.minutes * 60000);
+      const left = leftFor(site, usage, session, now);
+      const blocked = left <= 0;
       for (const target of site.targets) {
         const escaped = target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const regexFilter = `^https?://([^/]+\\.)?${escaped}([/?#].*)?$`;
@@ -112,7 +164,7 @@ export default defineBackground(() => {
               ? {
                   type: "redirect",
                   redirect: {
-                    regexSubstitution: browser.runtime.getURL("/gate.html") + "#\\0",
+                    regexSubstitution: gateUrl("\\0"),
                   },
                 }
               : { type: "allow" },
@@ -138,13 +190,34 @@ export default defineBackground(() => {
               });
       }
       for (const tab of tabs) {
-        if (tab.id === undefined || siteFor(tab.url ?? "", settings.sites)?.id !== site.id)
-          continue;
+        if (tab.id === undefined || siteFor(tab.url ?? "", sites)?.id !== site.id) continue;
         if (blocked || (policy.pause && session.grants[tab.id]?.site !== site.id)) {
           active.delete(site.id);
           // Fails if the tab just closed or is being dragged; the next reconcile retries.
-          await browser.tabs
-            .update(tab.id, { url: browser.runtime.getURL("/gate.html") + "#" + tab.url })
+          await browser.tabs.update(tab.id, { url: gateUrl(tab.url!) }).catch(() => {});
+          continue;
+        }
+        if (!tab.active) continue;
+        const ends = Math.min(left, (session.grants[tab.id]?.until ?? Infinity) - now);
+        // Checked every 30 seconds, so the last warning leaves at least a full minute.
+        const level = ends <= 90000 ? 1 : ends <= 330000 ? 5 : 0;
+        const shown = session.warned[tab.id];
+        if (!level) delete session.warned[tab.id];
+        else if (!shown || level < shown) {
+          session.warned[tab.id] = level;
+          void browser.scripting
+            .executeScript({
+              target: { tabId: tab.id },
+              injectImmediately: true,
+              func: warn,
+              args: [
+                level === 1
+                  ? "about a minute left. finish up, and save what you're writing."
+                  : "about 5 minutes left.",
+                settings.colors,
+                level === 1 ? 120000 : 12000,
+              ],
+            })
             .catch(() => {});
         }
       }
@@ -153,11 +226,11 @@ export default defineBackground(() => {
     await browser.action.setBadgeTextColor?.({ color: settings.colors.background! });
     for (const tab of tabs) {
       if (!tab.active || tab.id === undefined) continue;
-      const site = siteFor(tab.url ?? "", settings.sites);
+      const site = siteFor(tab.url ?? "", sites);
       const spent = site ? short(usage[day()]?.[site.id] ?? 0) : "";
-      await browser.action
-        .setBadgeText({ tabId: tab.id, text: settings.show.badge ? spent : "" })
-        .catch(() => {});
+      // A question mark means the popup has a budget to suggest.
+      const badge = site && trialDue(site) ? "?" : settings.show.badge ? spent : "";
+      await browser.action.setBadgeText({ tabId: tab.id, text: badge }).catch(() => {});
       if (!site) continue;
       const policy = policyFor(site);
       const label = policy.mode === "limit" ? `${spent} / ${short(policy.minutes * 60000)}` : spent;
@@ -173,17 +246,28 @@ export default defineBackground(() => {
         .catch(() => {});
     }
     for (const tab of tabs) {
-      const site = siteFor(tab.url ?? "", settings.sites);
+      const site = siteFor(tab.url ?? "", sites);
       // Active tabs always get a call so a same-page navigation off the site regains color.
       if (tab.id === undefined || (!site && !tab.active)) continue;
+      const policy = site && policyFor(site);
       void browser.scripting
         .executeScript({
           target: { tabId: tab.id },
           injectImmediately: true,
           func: grey,
-          args: [!!site && !!policyFor(site).grey],
+          args: [!!policy?.grey],
         })
         .catch(() => {});
+      const rule = feedFor(tab.url ?? "");
+      if (rule)
+        void browser.scripting
+          .executeScript({
+            target: { tabId: tab.id },
+            injectImmediately: true,
+            func: feed,
+            args: [policy?.hide ? rule : null],
+          })
+          .catch(() => {});
     }
     await browser.declarativeNetRequest.updateDynamicRules({
       removeRuleIds: (await browser.declarativeNetRequest.getDynamicRules()).map((r) => r.id),
@@ -193,7 +277,10 @@ export default defineBackground(() => {
       removeRuleIds: (await browser.declarativeNetRequest.getSessionRules()).map((r) => r.id),
       addRules: allowances,
     });
-    await browser.storage.local.set({ usage });
+    await browser.storage.local.set({
+      usage,
+      ...((log.length !== logged || kept.length !== log.length) && { log: kept }),
+    });
     await browser.storage.session.set({
       runtime: { ...session, active: [...active], checkpoint: now },
     });
@@ -205,31 +292,89 @@ export default defineBackground(() => {
     serialize(async () => {
       if (
         sender.tab?.id === undefined ||
-        !sender.url?.startsWith(browser.runtime.getURL("/gate.html") + "#") ||
+        !sender.url?.startsWith(gateUrl("")) ||
         !message ||
         typeof message.url !== "string" ||
         sender.url.slice(sender.url.indexOf("#") + 1) !== message.url
       )
         return;
       await reconcile();
-      const { settings, usage, session } = await state();
-      const site = siteFor(message.url, settings.sites);
+      const { settings, usage, log, session } = await state();
+      const now = Date.now(),
+        id = sender.tab.id;
+      const feeling =
+        typeof message.feeling === "string" ? message.feeling.trim().slice(0, 200) : "";
+      const site = siteFor(message.url, inForce(settings));
+      if (message.type === "leave") {
+        const pause = session.pauses[id];
+        if (!pause) return;
+        delete session.pauses[id];
+        log.push({
+          t: now,
+          site: pause.site,
+          kind: "leave",
+          nudge: pause.nudge,
+          ...(feeling && { feeling }),
+        });
+        await browser.storage.local.set({ log });
+        await browser.storage.session.set({ runtime: session });
+        return;
+      }
       if (!site) {
         // No longer watched, so there is nothing left to gate.
         if (!webUrl.test(message.url)) return { blocked: true };
-        await browser.tabs.update(sender.tab.id, { url: message.url });
+        await browser.tabs.update(id, { url: message.url });
         return { blocked: false };
       }
+      // Lets this tab through until a deadline, and remembers that it did.
+      const enter = async (entry: Omit<Entry, "t" | "site">, minutes: number) => {
+        session.grants[id] = { site: site.id, last: now, minutes, until: now + minutes * 60000 };
+        // Five minutes chosen a moment ago need no "five minutes left".
+        if (minutes <= 5) session.warned[id] = 5;
+        else delete session.warned[id];
+        delete session.pauses[id];
+        delete session.ended[id];
+        log.push({ t: now, site: site.id, minutes, ...entry });
+        await browser.storage.local.set({ log });
+        await browser.storage.session.set({ runtime: session });
+        await reconcile();
+        await browser.tabs.update(id, { url: message.url });
+        return { blocked: false };
+      };
       const policy = policyFor(site);
-      const blocked =
-        policy.mode === "block" ||
-        (policy.mode === "limit" && (usage[day()]?.[site.id] ?? 0) >= policy.minutes * 60000);
-      if (blocked) return { blocked: true };
-      const id = sender.tab.id;
+      if (leftFor(site, usage, session, now) <= 0) {
+        // Leaving a blocked page isn't walking away from a choice, so its nudge is dropped uncounted.
+        if (session.pauses[id]) {
+          delete session.pauses[id];
+          await browser.storage.session.set({ runtime: session });
+        }
+        const taken = log.filter(
+          (e) => e.kind === "more" && e.site === site.id && day(new Date(e.t)) === day(),
+        ).length;
+        const wait = moreWait(policy.mode, taken);
+        if (message.type === "more") {
+          const more = session.more[site.id];
+          if (more && now >= more.ready) {
+            more.until = now + MORE_MINUTES * 60000;
+            return enter({ kind: "more" }, MORE_MINUTES);
+          }
+          if (!more) {
+            session.more[site.id] = { ready: now + wait * 60000 };
+            await browser.storage.session.set({ runtime: session });
+          }
+        }
+        return {
+          blocked: true,
+          mode: policy.mode,
+          wait,
+          ready: session.more[site.id]?.ready,
+          eases: allowed(settings, site.id, usage),
+        };
+      }
       // A tab opened from one that already passed the nudge inherits its grant, deadline included.
       const opener = session.grants[sender.tab.openerTabId ?? -1];
       if (message.type === "pause" && settings.inherit && opener?.site === site.id) {
-        session.grants[id] = { ...opener, last: Date.now() };
+        session.grants[id] = { ...opener, last: now };
         await browser.storage.session.set({ runtime: session });
         await reconcile();
         await browser.tabs.update(id, { url: message.url });
@@ -240,31 +385,33 @@ export default defineBackground(() => {
         // Reloading the gate keeps its nudge, so the breathing wait can't be re-rolled away.
         if (session.pauses[id]?.url !== message.url) {
           const nudge = pickNudge(settings.nudges, session.lastNudge);
-          session.pauses[id] = { url: message.url, since: Date.now(), nudge };
+          const ended = session.ended[id];
+          session.pauses[id] = {
+            url: message.url,
+            since: now,
+            nudge,
+            site: site.id,
+            ...(ended && now - ended.at < 60000 && { ended: ended.minutes }),
+          };
+          delete session.ended[id];
           session.lastNudge = nudge;
         }
         await browser.storage.session.set({ runtime: session });
-        return { blocked: false, nudge: session.pauses[id]!.nudge };
+        const { nudge, ended } = session.pauses[id]!;
+        return { blocked: false, nudge, ended };
       }
       const pause = session.pauses[id];
-      const minutes = [5, 15, 30].includes(message.minutes) ? (message.minutes as number) : 0;
       if (
         message.type === "continue" &&
         pause !== undefined &&
         pause.url === message.url &&
-        (pause.nudge !== "breathe" || Date.now() - pause.since >= 10000) &&
-        (pause.nudge !== "duration" || minutes)
-      ) {
-        session.grants[id] = {
-          site: site.id,
-          last: Date.now(),
-          ...(minutes && { until: Date.now() + minutes * 60000 }),
-        };
-        delete session.pauses[id];
-        await browser.storage.session.set({ runtime: session });
-        await reconcile();
-        await browser.tabs.update(id, { url: message.url });
-      }
+        (pause.nudge !== "breathe" || now - pause.since >= 10000) &&
+        VISITS.includes(message.minutes)
+      )
+        return enter(
+          { kind: "visit", nudge: pause.nudge, ...(feeling && { feeling }) },
+          message.minutes,
+        );
     }),
   );
   browser.alarms.create("checkpoint", { periodInMinutes: 0.5 });
@@ -280,6 +427,9 @@ export default defineBackground(() => {
     if (area === "local" && changes.settings) run();
   });
   browser.permissions.onRemoved.addListener(run);
+  browser.runtime.onInstalled.addListener(({ reason }) => {
+    if (reason === "install") void browser.runtime.openOptionsPage();
+  });
   browser.runtime.onStartup.addListener(() => {
     void serialize(async () => {
       await browser.storage.session.clear();
@@ -288,6 +438,55 @@ export default defineBackground(() => {
   });
   run();
 });
+
+const gateUrl = (url: string) => browser.runtime.getURL("/gate.html") + "#" + url;
+
+// Whether the rules as saved would let a site through, though today's still don't.
+function allowed(settings: Settings, id: string, usage: Usage) {
+  const saved = settings.sites.find((s) => s.id === id);
+  return !saved || allowance(policyFor(saved), usage[day()]?.[id] ?? 0) > 0;
+}
+
+// Runs inside the page: hides its feed, or shows it again.
+function feed(rule: FeedRule | null) {
+  const id = "nukoblock-feed";
+  const style = document.getElementById(id);
+  if (!rule) return style?.remove();
+  if (rule.to && location.pathname === rule.path) {
+    // If the site sends us straight back, let it, rather than bouncing forever.
+    const last = "nukoblock-from";
+    const [path, at] = (sessionStorage.getItem(last) ?? "").split(" ");
+    if (path !== rule.path || Date.now() - Number(at) > 10000) {
+      sessionStorage.setItem(last, `${rule.path} ${Date.now()}`);
+      return location.replace(rule.to);
+    }
+  }
+  if (style) {
+    if (style.textContent !== rule.css) style.textContent = rule.css;
+    return;
+  }
+  const s = document.createElement("style");
+  s.id = id;
+  s.textContent = rule.css;
+  document.documentElement.append(s);
+}
+
+// Runs inside the page: says the visit is nearly over, for a while.
+function warn(text: string, colors: Record<string, string>, ms: number) {
+  const id = "nukoblock-warning";
+  document.getElementById(id)?.remove();
+  const host = document.createElement("div");
+  host.id = id;
+  host.style.cssText =
+    "all:initial;position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:2147483647;pointer-events:none";
+  const box = document.createElement("div");
+  box.setAttribute("role", "status");
+  box.style.cssText = `font:15px/1.5 ui-monospace,Menlo,Consolas,monospace;padding:10px 16px;background:${colors.background};color:${colors.text};border:3px double ${colors.accent}`;
+  box.textContent = `=^.^= ${text}`;
+  host.attachShadow({ mode: "open" }).append(box);
+  document.documentElement.append(host);
+  setTimeout(() => host.remove(), ms);
+}
 
 // Runs inside the page: turns it greyscale, or back to color.
 function grey(on: boolean) {

@@ -6,7 +6,7 @@
     <title>Nukoblock</title>
     <meta
       name="description"
-      content="A local-only browser extension for Chrome and Firefox that sets daily time budgets for sites, with weekly schedules, a pause before entering, and an ASCII cat."
+      content="A local-only browser extension for Chrome and Firefox that sets daily time budgets for sites, with weekly schedules, a pause before entering, hidden feeds, and an ASCII cat."
     />
     <link rel="icon" href="icon.svg" />
     <!-- copied from lib/style.css by the pages workflow -->
@@ -104,20 +104,31 @@
         <section class="panel">
           <h2>what it does</h2>
           <ul class="list">
-            <li>give each site a daily budget. new entries start at 30 min/day.</li>
+            <li>
+              count for 3 days, then get a suggested daily budget from what you really use. several
+              sites can share one.
+            </li>
             <li>
               pick a mode per site: <b>track</b> (just count), <b>limit</b> (blocked once the budget
-              runs out, resets at midnight) or <b>block</b> (always).
+              runs out, resets at 4:00) or <b>block</b> (always).
             </li>
             <li>
               weekly schedules override the base budget. overnight windows count toward the day they
               start.
             </li>
             <li>
-              an optional pause before entering: breathe, pick something else to do, say how you
-              feel, or decide how long to stay.
+              an optional pause before entering: breathe, pick something else to do or say how you
+              feel, then leave or choose how long to stay.
             </li>
-            <li>30 days of stats, drawn in ASCII.</li>
+            <li>
+              hide the feed, keep the site: YouTube home and Shorts, Reddit popular, For You on
+              Twitter / X, Instagram Reels.
+            </li>
+            <li>
+              rules get stricter right away and easier the next day. out of time? 5 more minutes,
+              after a wait.
+            </li>
+            <li>90 days of stats, drawn in ASCII.</li>
             <li>themes: mocha, latte, phosphor, amber, sakura, or your own colors.</li>
           </ul>
         </section>
@@ -136,8 +147,8 @@
           <ul class="list">
             <li>everything stays in your browser. no telemetry, accounts or servers.</li>
             <li>
-              time counts for the focused tab and audible background tabs. several tabs of one site
-              count once.
+              time counts for the focused tab while you're active, and for audible tabs. several
+              tabs of one site count once.
             </li>
             <li>
               it's a self-control tool, not tamper protection. embedded content and private windows
