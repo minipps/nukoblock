@@ -1,5 +1,7 @@
 import type { Nudge, Policy } from "./model";
 
+const www = /^www\./;
+
 export type Answer = {
   blocked: boolean;
   nudge?: Nudge;
@@ -12,6 +14,21 @@ export type Answer = {
   ready?: number;
   eases?: boolean;
 };
+
+// What a tab showed before the gate took its place. The image is a small data URL.
+export type Page = { url: string; title: string; image?: string };
+
+// A readable address, for pages that were gated before they ever loaded.
+export function address(url: string) {
+  if (!URL.canParse(url)) return "";
+  const { hostname, pathname, search } = new URL(url);
+  const text = hostname.replace(www, "") + (pathname === "/" ? "" : pathname) + search;
+  try {
+    return decodeURI(text);
+  } catch {
+    return text;
+  }
+}
 
 // Keeps an open gate in step with the background. Call tick() about once a second.
 // It asks until the first answer arrives, then again whenever the clock reaches a new
