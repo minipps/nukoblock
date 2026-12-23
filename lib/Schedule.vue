@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { policyFor, type Site, type Policy } from "./model";
+import { hides } from "./feeds";
 const props = defineProps<{ site: Site }>();
 const emit = defineEmits<{ save: [] }>();
 const days = ref([1, 2, 3, 4, 5]),
@@ -9,6 +10,7 @@ const days = ref([1, 2, 3, 4, 5]),
   mode = ref<Policy["mode"]>("block"),
   minutes = ref(60),
   grey = ref(false),
+  hide = ref(false),
   error = ref(""),
   editing = ref<number | null>(null);
 const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -60,6 +62,7 @@ function add() {
       minutes: minutes.value,
       pause: (i === null ? props.site : props.site.windows[i]!).policy.pause,
       grey: grey.value,
+      hide: hide.value,
     },
   };
   const occupied = slots(w);
@@ -81,6 +84,7 @@ function edit(i: number) {
   mode.value = w.policy.mode;
   minutes.value = w.policy.minutes;
   grey.value = !!w.policy.grey;
+  hide.value = !!w.policy.hide;
   editing.value = i;
   error.value = "";
 }
@@ -101,7 +105,7 @@ function remove(i: number) {
         <span class="grow"
           >{{ label(w) }} {{ w.start }}–{{ w.end }} → {{ w.policy.mode }}
           {{ w.policy.mode === "limit" ? w.policy.minutes + " min" : "" }}
-          {{ w.policy.grey ? "· grey" : "" }}</span
+          {{ w.policy.grey ? "· grey" : "" }} {{ w.policy.hide ? "· no feed" : "" }}</span
         ><button :aria-pressed="editing === i" @click="edit(i)">edit</button
         ><button class="danger" @click="remove(i)">remove</button>
       </li>
@@ -129,6 +133,9 @@ function remove(i: number) {
         <input v-model.number="minutes" type="number" min="1" aria-label="Daily minutes" /> min
       </label>
       <label class="tick chip"><input v-model="grey" type="checkbox" /><span>grey</span></label>
+      <label v-if="hides(site.targets).length" class="tick chip"
+        ><input v-model="hide" type="checkbox" /><span>no feed</span></label
+      >
     </fieldset>
     <button class="primary" @click="add">
       {{ editing === null ? "+ add window" : "save window" }}

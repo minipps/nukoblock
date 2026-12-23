@@ -1,6 +1,17 @@
-import type { Nudge } from "./model";
+import type { Nudge, Policy } from "./model";
 
-export type Answer = { blocked: boolean; nudge?: Nudge };
+export type Answer = {
+  blocked: boolean;
+  nudge?: Nudge;
+  // Minutes of the visit that just ran out.
+  ended?: number;
+  // When blocked: by what, the wait for extra time, when a started wait is over,
+  // and whether easier rules are saved for tomorrow.
+  mode?: Policy["mode"];
+  wait?: number;
+  ready?: number;
+  eases?: boolean;
+};
 
 // Keeps an open gate in step with the background. Call tick() about once a second.
 // It asks until the first answer arrives, then again whenever the clock reaches a new

@@ -131,7 +131,13 @@ pre {
   padding-top: 6vh;
 }
 .gate .cat {
-  font-size: clamp(11px, 2.8vw, 22px);
+  font-size: clamp(11px, min(2.8vw, 1.9vh), 22px);
+}
+/* Short windows need the room for the buttons. */
+@media (max-height: 820px) {
+  .gate {
+    padding-top: 0;
+  }
 }
 .bubble {
   position: relative;
@@ -413,7 +419,19 @@ a {
   max-width: 560px;
   margin: 16px 0;
 }
-button.big {
-  font-size: 18px;
-  padding: 8px 16px;
+.stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.words {
+  width: min(100%, 48ch);
+}
+.suggest {
+  border-left: 3px double var(--accent);
+  padding-left: 12px;
+  margin: 12px 0;
+}
+.panel ol {
+  padding-left: 3ch;
 }
