@@ -3,3 +3,4 @@ node_modules/
 .output/
 site/style.css
 site/icon.svg
+site/fonts/

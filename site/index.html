@@ -6,14 +6,33 @@
     <title>Nukoblock</title>
     <meta
       name="description"
-      content="A local-only browser extension for Chrome and Firefox that sets daily time budgets for sites, with weekly schedules, a pause before entering, and an ASCII cat."
+      content="A local-only browser extension for Chrome and Firefox that sets daily time budgets for sites, with weekly schedules, a pause before entering, hidden feeds, and an ASCII cat."
     />
     <link rel="icon" href="icon.svg" />
     <!-- copied from lib/style.css by the pages workflow -->
     <link rel="stylesheet" href="style.css" />
     <style>
+      main {
+        max-width: 880px;
+      }
+      code {
+        font: inherit;
+      }
+      .door .cat {
+        width: auto;
+      }
+      .hero {
+        flex-wrap: wrap;
+        gap: 16px 40px;
+      }
+      .hero p {
+        margin: 8px 0;
+      }
       .banner {
+        color: var(--accent);
+        line-height: 1.1;
         font-size: clamp(6px, 2.2vw, 13px);
+        margin-bottom: 12px;
       }
       .cat {
         font-size: clamp(9px, 3vw, 15px);
@@ -21,33 +40,38 @@
       a.btn {
         color: var(--text);
         text-decoration: none;
-        padding: 2px 4px;
+        padding: 3px 6px;
         white-space: nowrap;
       }
       a.btn::before {
         content: "[ ";
-        color: var(--accent);
+        color: var(--faint);
       }
       a.btn::after {
         content: " ]";
+        color: var(--faint);
+      }
+      a.btn:hover {
+        background: var(--field);
+      }
+      a.btn:hover::before,
+      a.btn:hover::after {
         color: var(--accent);
       }
-      a.btn:hover,
       a.btn.primary {
         background: var(--accent);
         color: var(--background);
+        font-weight: 600;
       }
-      a.btn:hover::before,
-      a.btn:hover::after,
       a.btn.primary::before,
       a.btn.primary::after {
         color: inherit;
       }
       a.btn.primary:hover {
-        background: var(--text);
+        background: color-mix(in srgb, var(--accent) 82%, var(--text));
       }
-      .gate {
-        padding-top: 8px;
+      .door {
+        padding-top: 0;
       }
       .list li {
         display: block;
@@ -92,7 +116,7 @@
 █▄  █ █   █ █  ▄▀ ▄▀▀▀▄ █▀▀▀▄ █     ▄▀▀▀▄ ▄▀▀▀▀ █  ▄▀
 █ ▀▄█ █   █ █▀▀▄  █   █ █▀▀▀▄ █     █   █ █     █▀▀▄
 ▀   ▀  ▀▀▀  ▀   ▀  ▀▀▀  ▀▀▀▀  ▀▀▀▀▀  ▀▀▀   ▀▀▀▀ ▀   ▀</pre>
-            <p>your time, intentionally.<span class="cursor">_</span></p>
+            <p>your time, intentionally.</p>
             <p class="dim">daily time budgets for sites, for Chrome and Firefox.</p>
             <p class="row">
               <a class="btn primary" href="#install">install</a>
@@ -104,30 +128,50 @@
         <section class="panel">
           <h2>what it does</h2>
           <ul class="list">
-            <li>give each site a daily budget. new entries start at 30 min/day.</li>
+            <li>
+              count for 3 days, then get a suggested daily budget from what you really use. several
+              sites can share one.
+            </li>
             <li>
               pick a mode per site: <b>track</b> (just count), <b>limit</b> (blocked once the budget
-              runs out, resets at midnight) or <b>block</b> (always).
+              runs out, resets at 4:00) or <b>block</b> (always).
             </li>
             <li>
               weekly schedules override the base budget. overnight windows count toward the day they
               start.
             </li>
             <li>
-              an optional pause before entering: breathe, pick something else to do, say how you
-              feel, or decide how long to stay.
+              an optional pause before entering: breathe, pick something else to do or say how you
+              feel, then leave or choose how long to stay.
             </li>
-            <li>30 days of stats, drawn in ASCII.</li>
+            <li>
+              hide the feed, keep the site: YouTube home and Shorts, Reddit popular, For You on
+              Twitter / X, Instagram Reels.
+            </li>
+            <li>
+              rules get stricter right away and easier the next day. out of time? 5 more minutes,
+              after a wait.
+            </li>
+            <li>90 days of stats, and how you felt when you wanted in.</li>
             <li>themes: mocha, latte, phosphor, amber, sakura, or your own colors.</li>
           </ul>
         </section>
 
         <section class="panel">
           <h2>the pause</h2>
-          <div class="gate">
+          <div class="door">
             <p class="bubble">What brought you here?</p>
-            <p class="dim">&gt; example.com · 12 min today · take a moment before you decide</p>
-            <p class="breath"><span class="meter">██████░░░░</span> breathe in…</p>
+            <pre class="cat small" aria-hidden="true">
+  .-.       .-.
+ /   '-----'   \
+-|  (o)   (o)  |-
+-| //   w   // |-
+  '-._______.-'</pre>
+            <p class="dim where"><strong>example.com</strong> · 12 min today · 18 min left</p>
+            <div class="breath">
+              <span class="meter" aria-hidden="true"><i style="--share: 0.6"></i></span>
+              <span>breathe in…</span>
+            </div>
           </div>
         </section>
 
@@ -136,8 +180,8 @@
           <ul class="list">
             <li>everything stays in your browser. no telemetry, accounts or servers.</li>
             <li>
-              time counts for the focused tab and audible background tabs. several tabs of one site
-              count once.
+              time counts for the focused tab while you're active, and for audible tabs. several
+              tabs of one site count once.
             </li>
             <li>
               it's a self-control tool, not tamper protection. embedded content and private windows

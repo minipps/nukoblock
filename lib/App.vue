@@ -1,36 +1,64 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, useTemplateRef } from "vue";
+import { computed, onMounted, onUnmounted, ref, useTemplateRef, watchEffect } from "vue";
 import { browser } from "wxt/browser";
 import {
-  bar,
+  addDays,
+  allowance,
+  DAY_START,
   defaults,
+  easesTomorrow,
+  feelings,
+  hold,
+  inForce,
+  MORE_MINUTES,
+  napping,
   validateSettings,
   normalize,
   policyFor,
   siteFor,
   day,
   nudges,
+  VISITS,
+  WATCH_DAYS,
+  trialDue,
+  type Entry,
   type Nudge,
   type Settings,
   type Site,
 } from "./model";
+import { hides } from "./feeds";
+import { gateWatcher, type Answer } from "./gate";
+import type { Mood } from "./faces";
 import Cat from "./Cat.vue";
+import Meter from "./Meter.vue";
+import Nap from "./Nap.vue";
 import Schedule from "./Schedule.vue";
+import Stats from "./Stats.vue";
+import Suggest from "./Suggest.vue";
 import "./style.css";
 const props = defineProps<{ page: string }>();
 const settings = ref<Settings>(structuredClone(defaults));
 const usage = ref<Record<string, Record<string, number>>>({});
+const log = ref<Entry[]>([]);
 const input = ref(""),
   error = ref(""),
-  blocked = ref(true),
+  // The site whose shared budget the error is about, if any.
+  errorAt = ref(""),
+  gate = ref<"checking" | "blocked" | "open">("checking"),
   seconds = ref(10),
   saved = ref(false),
-  tab = ref<"sites" | "stats" | "look">("sites"),
+  tab = ref<keyof typeof tabs>("sites"),
   nudge = ref<Nudge>("breathe"),
   feeling = ref(""),
+  words = ref(""),
+  last = ref<Answer>({ blocked: false }),
+  clock = ref(Date.now()),
+  start = ref<"watch" | "limit">("watch"),
+  shared = ref(false),
   suggestions = ref<string[]>([]),
   alternative = ref(""),
   current = ref("");
+const tabs = { sites: "sites", nudges: "nudges & nap", stats: "stats", look: "look" };
 const nudgeNames: Record<Nudge, string> = {
   breathe: "breathe",
   elsewhere: "do this instead",
@@ -43,28 +71,12 @@ const questions: Record<Nudge, string> = {
   feeling: "How are you feeling?",
   duration: "How long do you want to stay?",
 };
-const feelings: Record<string, string> = {
-  curious: "Curious is good. Find your answer, then come back to me.",
-  tired: "Maybe a nap would help more than a scroll? zZz",
-  bored: "Boredom is where the good ideas start.",
-  lonely: "Someone would love to hear from you right now.",
-  social: "A real chat might beat the feed.",
-  stressed: "Stretch with me first? I'll wait.",
-  inspired: "Ooh! Make something with that spark.",
-  productive: "Nice. Keep it short and sweet.",
-};
-const period = ref(7);
-const banner = [
-  "█▄  █ █   █ █  ▄▀ ▄▀▀▀▄ █▀▀▀▄ █     ▄▀▀▀▄ ▄▀▀▀▀ █  ▄▀",
-  "█ ▀▄█ █   █ █▀▀▄  █   █ █▀▀▀▄ █     █   █ █     █▀▀▄",
-  "▀   ▀  ▀▀▀  ▀   ▀  ▀▀▀  ▀▀▀▀  ▀▀▀▀▀  ▀▀▀   ▀▀▀▀ ▀   ▀",
-].join("\n");
 const modes = [
   { value: "track", label: "track", hint: "count the time. never interrupts." },
   {
     value: "limit",
     label: "limit",
-    hint: "daily budget. blocked once it runs out, resets at midnight.",
+    hint: `daily budget. blocked once it runs out, resets at ${DAY_START}:00.`,
   },
   { value: "block", label: "block", hint: "always blocked." },
 ] as const;
@@ -81,14 +93,17 @@ const contrast = computed(() => {
   return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 });
 const permissions = ref<Record<string, boolean>>({});
+const originsOf = (targets: string[]) =>
+  targets.flatMap((t) => [`https://*.${t.split("/")[0]}/*`, `http://*.${t.split("/")[0]}/*`]);
 async function refreshPermissions() {
   for (const site of settings.value.sites)
     permissions.value[site.id] = await browser.permissions.contains({
-      origins: site.targets.flatMap((t) => [
-        `https://*.${t.split("/")[0]}/*`,
-        `http://*.${t.split("/")[0]}/*`,
-      ]),
+      origins: originsOf(site.targets),
     });
+}
+async function grant(site: Site) {
+  await browser.permissions.request({ origins: originsOf([...site.targets]) });
+  await refreshPermissions();
 }
 const split = (text: string) => text.split(separators).filter(Boolean);
 const preview = computed(() => {
@@ -99,8 +114,15 @@ const preview = computed(() => {
   }
 });
 const destination = location.hash.slice(1);
-const host = URL.canParse(destination) ? new URL(destination).hostname : "";
-const watching = computed(() => !!siteFor(current.value, settings.value.sites));
+const host = URL.canParse(destination) ? new URL(destination).hostname.replace(www, "") : "";
+const active = computed(() => inForce(settings.value));
+const elsewhere = (site: Site) =>
+  site.targets.some((t) => settings.value.sites.some((s) => s.targets.includes(t)));
+// Removed or moved to a shared budget today, so they count on their own until tomorrow.
+const leaving = computed(() =>
+  active.value.filter((a) => !settings.value.sites.some((s) => s.id === a.id)),
+);
+const watching = computed(() => !!siteFor(current.value, active.value));
 // Whole domain, not the page path, minus "www." so subdomains like m. match too.
 const currentHost = computed(() =>
   URL.canParse(current.value) && web.test(current.value)
@@ -116,13 +138,74 @@ function addFromPopup() {
   });
   window.close();
 }
-const siteToday = computed(() => {
-  const site = siteFor(destination, settings.value.sites);
-  return site ? minutes(today.value[site.id] ?? 0) : 0;
+const visit = computed(() => {
+  const site = siteFor(destination, active.value);
+  if (!site) return { today: 0, left: Infinity };
+  const used = today.value[site.id] ?? 0;
+  return { today: minutes(used), left: minutes(allowance(policyFor(site), used)) };
 });
+const felt = computed(() => words.value.trim() || feeling.value);
+const ready = computed(() =>
+  nudge.value === "breathe" ? !seconds.value : nudge.value !== "feeling" || !!felt.value,
+);
+const waiting = computed(() =>
+  Math.max(0, Math.ceil(((last.value.ready ?? 0) - clock.value) / 1000)),
+);
+const bubble = computed(() => {
+  if (gate.value === "checking") return "One moment…";
+  if (gate.value === "blocked") return "Time for a little space.";
+  if (nudge.value === "feeling" && words.value.trim()) return "Thanks for telling me.";
+  if (nudge.value === "feeling" && feeling.value) return feelings[feeling.value];
+  return questions[nudge.value];
+});
+const mood = computed<Mood>(() => {
+  if (gate.value === "blocked")
+    return waiting.value ? "waiting" : last.value.ready ? "calm" : "blocked";
+  if (gate.value === "checking") return "calm";
+  if (nudge.value === "breathe" && seconds.value) return inhaling.value ? "calm" : "resting";
+  if (nudge.value === "feeling" && words.value.trim()) return "happy";
+  if (nudge.value === "feeling" && feeling.value) return feeling.value as Mood;
+  return last.value.ended ? "surprised" : "calm";
+});
+// The 10 seconds are one slow breath: 4 in, 6 out.
+const inhaling = computed(() => seconds.value > 6);
+const breath = computed(() =>
+  inhaling.value ? (11 - seconds.value) / 4 : Math.max(0, seconds.value - 1) / 6,
+);
 const href = (a: string) => (linkish.test(a) ? (a.includes("://") ? a : `https://${a}`) : "");
-function proceed(minutes?: number) {
-  void browser.runtime.sendMessage({ type: "continue", url: destination, minutes });
+const watcher = gateWatcher(
+  (type) => browser.runtime.sendMessage({ type, url: destination }),
+  (answer) => {
+    last.value = answer;
+    if (answer.blocked) gate.value = "blocked";
+    // Without a nudge the background is already sending this tab on.
+    else if (answer.nudge && (gate.value !== "open" || nudge.value !== answer.nudge)) {
+      nudge.value = answer.nudge;
+      gate.value = "open";
+      // Starts with the answer, so it never finishes before the background's own 10 seconds.
+      seconds.value = 10;
+      clearInterval(countdown);
+      countdown = setInterval(() => {
+        if (document.visibilityState === "visible") seconds.value = Math.max(0, seconds.value - 1);
+      }, 1000);
+    }
+  },
+);
+async function proceed(type: "continue" | "more", minutes?: number) {
+  try {
+    const answer: Answer | undefined = await browser.runtime.sendMessage({
+      type,
+      url: destination,
+      minutes,
+      ...(nudge.value === "feeling" && { feeling: felt.value }),
+    });
+    if (!answer?.blocked) return;
+    clock.value = Date.now();
+    last.value = answer;
+    gate.value = "blocked";
+  } catch {
+    watcher.recheck();
+  }
 }
 function addAlternative() {
   const text = alternative.value.trim();
@@ -138,26 +221,25 @@ const presets = [
   { name: "Twitter / X", targets: ["x.com", "twitter.com"] },
   { name: "TikTok", targets: ["tiktok.com"] },
 ];
-const theme = computed(() => ({
-  ...Object.fromEntries(Object.entries(settings.value.colors).map(([k, v]) => ["--" + k, v])),
-  colorScheme: luminance(settings.value.colors.background ?? "#000000") > 0.4 ? "light" : "dark",
-}));
+// On the root element, so the page around the app and its scrollbars follow the theme too.
+watchEffect(() => {
+  const { style } = document.documentElement;
+  for (const [name, color] of Object.entries(settings.value.colors))
+    style.setProperty(`--${name}`, color);
+  style.colorScheme =
+    luminance(settings.value.colors.background ?? "#000000") > 0.4 ? "light" : "dark";
+});
+const themed = (colors: Settings["colors"]) =>
+  Object.entries(colors).every(([name, color]) => settings.value.colors[name] === color);
 const today = computed(() => usage.value[day()] ?? {});
 const total = computed(() => Object.values(today.value).reduce((a, b) => a + b, 0));
-const history = computed(() =>
-  Array.from({ length: period.value }, (_, i) => {
-    const d = new Date();
-    d.setDate(d.getDate() - i);
-    const ms = Object.values(usage.value[day(d)] ?? {}).reduce((a, b) => a + b, 0);
-    return { date: day(d), weekday: d.toLocaleDateString(undefined, { weekday: "short" }), ms };
-  }),
-);
-const peak = computed(() => Math.max(60000, ...history.value.map((h) => h.ms)));
 let timer: ReturnType<typeof setInterval> | undefined;
+let countdown: ReturnType<typeof setInterval> | undefined;
 onMounted(async () => {
-  const stored = await browser.storage.local.get(["settings", "usage"]);
+  const stored = await browser.storage.local.get(["settings", "usage", "log"]);
   settings.value = validateSettings(stored.settings ?? structuredClone(defaults));
   usage.value = (stored.usage as typeof usage.value) ?? {};
+  log.value = (stored.log as Entry[]) ?? [];
   await refreshPermissions();
   if (props.page === "popup")
     current.value = (await browser.tabs.query({ active: true, currentWindow: true }))[0]?.url ?? "";
@@ -167,20 +249,25 @@ onMounted(async () => {
     addBox.value?.focus();
   }
   if (props.page === "gate") {
-    const result = await browser.runtime.sendMessage({
-      type: "pause",
-      url: destination,
-    });
-    blocked.value = result?.blocked !== false;
-    nudge.value = result?.nudge ?? "breathe";
     suggestions.value = settings.value.alternatives.toSorted(() => Math.random() - 0.5).slice(0, 3);
-    timer = setInterval(() => {
-      if (document.visibilityState === "visible") seconds.value = Math.max(0, seconds.value - 1);
-    }, 1000);
+    browser.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes.settings) watcher.recheck();
+    });
+    const tick = () => {
+      clock.value = Date.now();
+      void watcher.tick(document.visibilityState === "visible");
+    };
+    timer = setInterval(tick, 1000);
+    tick();
   }
 });
-onUnmounted(() => clearInterval(timer));
+onUnmounted(() => {
+  clearInterval(timer);
+  clearInterval(countdown);
+});
 async function save() {
+  const before = await browser.storage.local.get("settings");
+  settings.value.held = hold(before.settings as Settings | undefined);
   await browser.storage.local.set({
     settings: validateSettings(JSON.parse(JSON.stringify(settings.value))),
   });
@@ -188,15 +275,20 @@ async function save() {
   saved.value = true;
   setTimeout(() => (saved.value = false), 1500);
 }
+async function request(text: string) {
+  const targets = [...new Set(split(text).map(normalize))];
+  if (!targets.length) throw Error("Enter at least one domain or URL.");
+  if (!(await browser.permissions.request({ origins: originsOf(targets) })))
+    throw Error("Site access is required.");
+  return targets;
+}
 async function add(text: string, group = false) {
+  errorAt.value = "";
   try {
-    const targets = [...new Set(split(text).map(normalize))];
-    if (!targets.length) throw Error("Enter at least one domain or URL.");
-    const origins = targets.flatMap((t) => [
-      `https://*.${t.split("/")[0]}/*`,
-      `http://*.${t.split("/")[0]}/*`,
-    ]);
-    if (!(await browser.permissions.request({ origins }))) throw Error("Site access is required.");
+    const targets = await request(text);
+    // A site removed earlier today comes back as it was, since its rules still count anyway.
+    for (const site of leaving.value)
+      if (!elsewhere(site) && site.targets.some((t) => targets.includes(t))) keep(site);
     const fresh = targets.filter((t) => !settings.value.sites.some((s) => s.targets.includes(t)));
     const groups = group ? [fresh] : fresh.map((t) => [t]);
     for (const list of groups)
@@ -204,8 +296,12 @@ async function add(text: string, group = false) {
         settings.value.sites.push({
           id: crypto.randomUUID(),
           targets: list,
-          policy: { mode: "limit", minutes: 30, pause: true },
+          policy:
+            start.value === "watch"
+              ? { mode: "track", minutes: 30, pause: false }
+              : { mode: "limit", minutes: 30, pause: true },
           windows: [],
+          ...(start.value === "watch" && { trial: addDays(WATCH_DAYS) }),
         });
     await save();
     input.value = "";
@@ -216,20 +312,58 @@ async function add(text: string, group = false) {
 }
 const added = (targets: string[]) =>
   targets.every((t) => settings.value.sites.some((s) => s.targets.includes(t)));
+function keep(site: Site) {
+  settings.value.sites.push(
+    JSON.parse(JSON.stringify(settings.value.held!.sites.find((s) => s.id === site.id))),
+  );
+}
+const opened = ref<Record<string, boolean>>({});
+const joining = ref<Record<string, string>>({});
+// Moves targets into a site's budget, out of any other they had.
+async function join(site: Site) {
+  errorAt.value = site.id;
+  try {
+    const targets = await request(joining.value[site.id] ?? "");
+    for (const other of settings.value.sites)
+      if (other !== site) other.targets = other.targets.filter((t) => !targets.includes(t));
+    settings.value.sites = settings.value.sites.filter((s) => s.targets.length);
+    const into = settings.value.sites.find((s) => s.id === site.id)!;
+    into.targets = [...new Set([...into.targets, ...targets])];
+    await save();
+    joining.value[site.id] = "";
+    error.value = "";
+  } catch (e) {
+    error.value = String(e);
+  }
+}
+function splitOff(site: Site, target: string) {
+  site.targets = site.targets.filter((t) => t !== target);
+  void save();
+}
 function remove(site: Site) {
   if (!confirm(`Stop watching ${site.targets.join(", ")}?`)) return;
   settings.value.sites = settings.value.sites.filter((s) => s.id !== site.id);
   void save();
 }
 async function leave() {
+  // Counted as walking away even if this fails, just without the feeling.
+  await browser.runtime
+    .sendMessage({
+      type: "leave",
+      url: destination,
+      ...(nudge.value === "feeling" && { feeling: felt.value }),
+    })
+    .catch(() => {});
   const tab = await browser.tabs.getCurrent();
   if (tab?.id !== undefined) await browser.tabs.remove(tab.id);
 }
 async function clearStats() {
-  if (confirm("Clear all usage statistics?")) {
-    await browser.storage.local.set({ usage: {} });
-    usage.value = {};
-  }
+  if (!confirm("Clear all statistics before today?")) return;
+  usage.value = { [day()]: today.value };
+  log.value = log.value.filter((e) => day(new Date(e.t)) === day());
+  await browser.storage.local.set(
+    JSON.parse(JSON.stringify({ usage: usage.value, log: log.value })),
+  );
 }
 function minutes(ms: number) {
   return Math.round(ms / 60000);
@@ -239,38 +373,49 @@ function updatePolicy(site: Site) {
   void save();
 }
 function status(site: Site) {
-  const p = policyFor(site),
+  const { mode, minutes: max } = policyFor(active.value.find((a) => a.id === site.id) ?? site),
     used = minutes(today.value[site.id] ?? 0);
-  const note = p === site.policy ? "" : " · schedule";
-  if (p.mode === "block") return { meter: bar(1, 1, 16), text: `blocked${note}` };
-  if (p.mode === "track") return { meter: "", text: `${used} min tracked${note}` };
-  return { meter: bar(used, p.minutes, 16), text: `${used}/${p.minutes} min${note}` };
+  const text = { block: "blocked", track: `${used} min`, limit: `${used}/${max} min` }[mode];
+  return { mode, used, max, text };
+}
+// What else applies to a site, for the rows where its settings are folded away.
+function tags(site: Site) {
+  if (napping(settings.value)) return "napping";
+  const { pause, hide, grey } = policyFor(site);
+  return [
+    policyFor(site) !== site.policy && "on schedule",
+    pause && "pause",
+    hide && "no feed",
+    grey && "grey",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 </script>
 <template>
-  <div class="app" :class="page" :style="theme">
+  <div class="app" :class="page">
     <!-- ───────────── gate ───────────── -->
-    <main v-if="page === 'gate'" class="gate">
-      <p class="bubble" role="status">
-        {{
-          blocked
-            ? "Time for a little space."
-            : nudge === "feeling" && feeling
-              ? feelings[feeling]
-              : questions[nudge]
-        }}
-      </p>
-      <Cat />
+    <main v-if="page === 'gate'" class="door">
+      <p class="bubble" role="status">{{ bubble }}</p>
+      <Cat :mood="mood" />
       <h1 class="sr-only">Nukoblock</h1>
-      <p class="dim">
-        <span v-if="host">&gt; {{ host }} · {{ siteToday }} min today · </span>
-        {{ blocked ? "blocked by your current policy" : "take a moment before you decide" }}
+      <p class="dim where">
+        <template v-if="host"
+          ><strong>{{ host }}</strong> · {{ visit.today }} min today ·
+        </template>
+        <template v-if="gate === 'checking'">checking…</template>
+        <template v-else-if="gate === 'blocked'">{{
+          last.mode === "block" ? "blocked right now" : "today's budget is used up"
+        }}</template>
+        <template v-else-if="last.ended">your {{ last.ended }} minutes are up</template>
+        <template v-else-if="visit.left < Infinity">{{ visit.left }} min left</template>
+        <template v-else>take a moment before you decide</template>
       </p>
-      <template v-if="!blocked">
-        <p v-if="nudge === 'breathe'" class="breath" aria-live="off">
-          <span class="meter">{{ bar(10 - seconds, 10) }}</span>
-          {{ seconds ? (seconds % 4 < 2 ? "…and out" : "breathe in…") : "ready" }}
-        </p>
+      <template v-if="gate === 'open'">
+        <div v-if="nudge === 'breathe'" class="breath" aria-live="off">
+          <Meter :value="breath" :max="1" />
+          <span>{{ seconds ? (inhaling ? "breathe in…" : "…and out") : "ready" }}</span>
+        </div>
         <template v-else-if="nudge === 'elsewhere'">
           <ul class="list suggestions">
             <li v-for="a in suggestions" :key="a">
@@ -280,56 +425,96 @@ function status(site: Site) {
           <p class="dim">pick your own in settings → nudges.</p>
         </template>
         <template v-else-if="nudge === 'feeling'">
-          <p class="breath">
-            i'm opening <strong>{{ host || "this" }}</strong> because i feel
-            <span class="blank">{{ feeling || "________" }}</span>
+          <p class="ask">
+            i'm opening <strong>{{ host || "this" }}</strong
+            >{{ words.trim() ? ". right now:" : " because i feel" }}
+            <span class="blank">{{ felt || "&nbsp;" }}</span>
           </p>
-          <div class="row center chips">
+          <div class="row center feelings">
             <button
               v-for="(_, f) in feelings"
               :key="f"
-              :aria-pressed="feeling === f"
-              @click="feeling = f"
+              :aria-pressed="felt === f"
+              @click="
+                feeling = f;
+                words = '';
+              "
             >
               {{ f }}
             </button>
           </div>
+          <input
+            v-model="words"
+            class="words"
+            maxlength="200"
+            aria-label="How you feel, in your own words"
+            placeholder="or in your own words…"
+          />
         </template>
-        <template v-else>
-          <div class="row center chips">
-            <button v-for="m in [5, 15, 30]" :key="m" class="big" @click="proceed(m)">
-              {{ m }} min
-            </button>
-          </div>
-          <p class="dim">the cat comes back when your time is up.</p>
-        </template>
+        <div class="row center choices">
+          <button class="primary" @click="leave">leave</button>
+          <span class="dim">or stay for</span>
+          <button v-for="m in VISITS" :key="m" :disabled="!ready" @click="proceed('continue', m)">
+            {{ m }} min
+          </button>
+        </div>
+        <p class="dim note">
+          the cat comes back when your time is up.
+          <template v-if="settings.nudges.length > 1"
+            >it keeps changing its question so you keep noticing it.</template
+          >
+        </p>
+        <button class="quiet" @click="browser.runtime.openOptionsPage()">settings</button>
       </template>
-      <div class="row center">
-        <button class="primary" @click="leave">leave</button>
-        <button
-          v-if="!blocked && nudge !== 'duration'"
-          :disabled="nudge === 'breathe' ? seconds > 0 : nudge === 'feeling' && !feeling"
-          @click="proceed()"
-        >
-          {{ nudge === "breathe" && seconds ? `continue in ${seconds}s` : "continue" }}
-        </button>
-        <button @click="browser.runtime.openOptionsPage()">settings</button>
-      </div>
+      <template v-else>
+        <div v-if="waiting && last.wait" class="wait">
+          <Meter :value="last.wait * 60 - waiting" :max="last.wait * 60" />
+        </div>
+        <div class="row center choices">
+          <button class="primary" @click="leave">leave</button>
+          <template v-if="gate === 'blocked' && last.wait">
+            <button v-if="!last.ready" @click="proceed('more')">
+              {{ MORE_MINUTES }} more minutes, after a {{ last.wait }} min wait
+            </button>
+            <button v-else :disabled="waiting > 0" @click="proceed('more')">
+              {{
+                waiting
+                  ? `opens in ${Math.floor(waiting / 60)}:${String(waiting % 60).padStart(2, "0")}`
+                  : `go in for ${MORE_MINUTES} min`
+              }}
+            </button>
+          </template>
+        </div>
+        <p v-if="last.ready" class="dim note">
+          you can do something else meanwhile. the next wait today is twice as long.
+        </p>
+        <p v-if="last.eases" class="dim note">your easier rules start at {{ DAY_START }}:00.</p>
+      </template>
     </main>
 
     <!-- ───────────── popup ───────────── -->
     <main v-else-if="page === 'popup'">
-      <header class="top">
-        <h1><span class="prompt">nukoblock</span><span class="cursor">_</span></h1>
-        <span class="dim">{{ minutes(total) }} min today</span>
+      <header class="hero">
+        <Cat small :mood="napping(settings) ? 'asleep' : 'calm'" />
+        <div>
+          <h1>nukoblock</h1>
+          <p class="dim">
+            {{ minutes(total) }} min today{{ napping(settings) ? " · napping" : "" }}
+          </p>
+        </div>
       </header>
-      <Cat />
-      <ul class="list">
-        <li v-if="!settings.sites.length" class="dim">no sites watched yet. purr.</li>
-        <li v-for="site in settings.sites" :key="site.id">
-          <span class="name">{{ site.targets[0] }}</span>
+      <Suggest v-model="settings" :usage="usage" @save="save" />
+      <p v-if="!active.length" class="dim">no sites watched yet. purr.</p>
+      <ul v-else class="today">
+        <li v-for="site in active" :key="site.id">
+          <span class="name" :title="site.targets.join(', ')">{{ site.targets.join(", ") }}</span>
           <span class="dim">{{ status(site).text }}</span>
-          <span v-if="status(site).meter" class="meter wide">{{ status(site).meter }}</span>
+          <Meter
+            v-if="status(site).mode !== 'track'"
+            :value="status(site).used"
+            :max="status(site).max"
+            :blocked="status(site).mode === 'block'"
+          />
         </li>
       </ul>
       <p v-if="error" role="alert" class="warn">! {{ error }}</p>
@@ -339,40 +524,203 @@ function status(site: Site) {
         </button>
         <button @click="browser.runtime.openOptionsPage()">settings</button>
       </div>
+      <details>
+        <summary>nap</summary>
+        <Nap v-model="settings" @save="save" />
+      </details>
     </main>
 
     <!-- ───────────── options ───────────── -->
-    <main v-else class="options">
+    <main v-else>
       <header class="hero">
-        <Cat />
+        <Cat
+          small
+          :mood="napping(settings) ? 'asleep' : settings.sites.length ? 'calm' : 'bored'"
+        />
         <div>
-          <h1 class="banner">
-            <span aria-hidden="true">{{ banner }}</span><span class="sr-only">Nukoblock</span>
-          </h1>
-          <p>your time, intentionally.<span class="cursor">_</span></p>
-          <p class="dim">
-            today: <span class="meter">{{ bar(total, peak, 16) }}</span> {{ minutes(total) }} min
-          </p>
+          <h1>nukoblock</h1>
+          <p class="dim">your time, intentionally.</p>
         </div>
+        <p class="total">
+          <strong>{{ minutes(total) }} min</strong><br /><span class="dim">today</span>
+        </p>
       </header>
 
       <nav class="tabs" role="tablist">
         <button
-          v-for="t in ['sites', 'stats', 'look'] as const"
+          v-for="(label, t) in tabs"
           :key="t"
           role="tab"
           :aria-selected="tab === t"
           @click="tab = t"
         >
-          {{ t }}
+          {{ label }}
         </button>
         <span class="saved" role="status">{{ saved ? "✓ saved" : "" }}</span>
       </nav>
 
       <template v-if="tab === 'sites'">
+        <section v-if="!settings.sites.length" class="panel">
+          <h2>hello</h2>
+          <ol class="steps">
+            <li>pick the sites that eat more of your time than you meant to give them.</li>
+            <li>
+              for {{ WATCH_DAYS }} days the cat only counts. then the toolbar shows a ? and the
+              popup suggests a budget from what you really use.
+            </li>
+            <li>after that it asks before you go in, and again when your time is up.</li>
+          </ol>
+          <p class="dim">
+            you can make a rule stricter any time. making it easier takes until {{ DAY_START }}:00,
+            when the next day begins.
+          </p>
+        </section>
+        <section v-if="settings.sites.some((s) => trialDue(s))" class="panel">
+          <h2>suggested budgets</h2>
+          <Suggest v-model="settings" :usage="usage" @save="save" />
+        </section>
+
+        <section v-if="settings.sites.length || leaving.length" class="panel">
+          <h2>watched sites ({{ settings.sites.length }})</h2>
+          <p v-for="site in leaving" :key="site.id" class="row">
+            <span class="grow dim"
+              >{{ site.targets.join(", ") }} ·
+              {{ elsewhere(site) ? "joins its new budget" : "leaves" }} at {{ DAY_START }}:00</span
+            >
+            <button
+              v-if="!elsewhere(site)"
+              @click="
+                keep(site);
+                save();
+              "
+            >
+              keep
+            </button>
+          </p>
+          <article v-for="site in settings.sites" :key="site.id" class="site">
+            <h3>
+              <button
+                :aria-expanded="!!opened[site.id]"
+                :aria-controls="`rules-${site.id}`"
+                @click="opened[site.id] = !opened[site.id]"
+              >
+                <span class="name" :title="site.targets.join(', ')">{{
+                  site.targets.join(", ")
+                }}</span>
+                <span class="tags">{{ tags(site) }}</span>
+                <Meter
+                  v-if="status(site).mode !== 'track'"
+                  :value="status(site).used"
+                  :max="status(site).max"
+                  :blocked="status(site).mode === 'block'"
+                />
+                <span class="value">{{ status(site).text }}</span>
+              </button>
+            </h3>
+            <p v-if="permissions[site.id] === false" role="alert" class="warn alert">
+              ! site access missing. <button @click="grant(site)">grant it</button>
+            </p>
+            <p v-if="site.trial && !trialDue(site)" class="dim alert">
+              just counting for now. a suggested budget comes on {{ site.trial.slice(5) }}.
+            </p>
+            <p v-if="easesTomorrow(settings, site.id)" role="status" class="warn alert">
+              saved. the easier parts start at {{ DAY_START }}:00; until then today's rules count.
+            </p>
+            <div v-if="opened[site.id]" :id="`rules-${site.id}`" class="rules">
+              <fieldset class="field">
+                <legend>policy</legend>
+                <div class="row">
+                  <label v-for="m in modes" :key="m.value" class="tick">
+                    <input
+                      v-model="site.policy.mode"
+                      type="radio"
+                      :name="`mode-${site.id}`"
+                      :value="m.value"
+                      @change="updatePolicy(site)"
+                    /><span>{{ m.label }}</span>
+                  </label>
+                </div>
+                <p class="dim">{{ modes.find((m) => m.value === site.policy.mode)?.hint }}</p>
+              </fieldset>
+              <div v-if="site.policy.mode === 'limit'" class="field">
+                <span class="label">budget</span>
+                <div class="row">
+                  <label
+                    ><input
+                      v-model.number="site.policy.minutes"
+                      type="number"
+                      min="1"
+                      @change="updatePolicy(site)"
+                    />
+                    min/day</label
+                  >
+                  <button
+                    v-for="n in [15, 30, 60, 120]"
+                    :key="n"
+                    :aria-pressed="site.policy.minutes === n"
+                    @click="
+                      site.policy.minutes = n;
+                      updatePolicy(site);
+                    "
+                  >
+                    {{ n }}
+                  </button>
+                </div>
+              </div>
+              <fieldset class="field">
+                <legend>extras</legend>
+                <div class="stack">
+                  <label class="tick">
+                    <input v-model="site.policy.pause" type="checkbox" @change="save" /><span
+                      >pause with a nudge before entering</span
+                    >
+                  </label>
+                  <label class="tick">
+                    <input v-model="site.policy.grey" type="checkbox" @change="save" /><span
+                      >grey out the page, so it's less tempting</span
+                    >
+                  </label>
+                  <label v-if="hides(site.targets).length" class="tick">
+                    <input v-model="site.policy.hide" type="checkbox" @change="save" /><span
+                      >hide the feed ({{ hides(site.targets).join("; ") }}), keep the rest</span
+                    >
+                  </label>
+                </div>
+              </fieldset>
+              <Schedule :site="site" @save="save" />
+              <details>
+                <summary>shared budget ({{ site.targets.length }})</summary>
+                <div class="inside">
+                  <p class="dim">
+                    everything listed here draws on the same budget. adding a site you already watch
+                    moves it here.
+                  </p>
+                  <ul v-if="site.targets.length > 1" class="list">
+                    <li v-for="t in site.targets" :key="t">
+                      <span class="grow">{{ t }}</span>
+                      <button class="quiet" @click="splitOff(site, t)">remove</button>
+                    </li>
+                  </ul>
+                  <form class="row" @submit.prevent="join(site)">
+                    <input
+                      v-model="joining[site.id]"
+                      class="grow"
+                      :aria-label="`Share the budget of ${site.targets[0]} with`"
+                      placeholder="reddit.com, x.com"
+                    />
+                    <button type="submit">share</button>
+                  </form>
+                  <p v-if="error && errorAt === site.id" role="alert" class="warn">! {{ error }}</p>
+                </div>
+              </details>
+              <button class="quiet start" @click="remove(site)">stop watching</button>
+            </div>
+          </article>
+        </section>
+
         <section class="panel">
           <h2>add a site</h2>
-          <form class="row" @submit.prevent="add(input)">
+          <form class="row" @submit.prevent="add(input, shared)">
             <input
               ref="addBox"
               v-model="input"
@@ -385,27 +733,57 @@ function status(site: Site) {
           <p v-if="input" class="dim">
             → {{ preview || "enter HTTP(S) domains or paths, separated by spaces or commas" }}
           </p>
-          <p class="dim">or one click:</p>
-          <div class="row">
-            <button
-              v-for="preset in presets"
-              :key="preset.name"
-              :disabled="added(preset.targets)"
-              @click="add(preset.targets.join(' '), true)"
-            >
-              {{ added(preset.targets) ? "✓" : "+" }} {{ preset.name }}
-            </button>
+          <p v-if="error && !errorAt" role="alert" class="warn">! {{ error }}</p>
+          <label v-if="split(input).length > 1" class="tick"
+            ><input v-model="shared" type="checkbox" /><span
+              >one shared budget for all of them</span
+            ></label
+          >
+          <div class="field">
+            <span class="label">one click</span>
+            <div class="row buttons">
+              <button
+                v-for="preset in presets"
+                :key="preset.name"
+                :disabled="added(preset.targets)"
+                @click="add(preset.targets.join(' '), true)"
+              >
+                {{ added(preset.targets) ? "✓" : "+" }} {{ preset.name }}
+              </button>
+              <button
+                :disabled="added(presets.flatMap((p) => p.targets))"
+                @click="add(presets.flatMap((p) => p.targets).join(' '), true)"
+              >
+                + {{ presets.some((p) => added(p.targets)) ? "the rest" : "all of these" }}, one
+                shared budget
+              </button>
+            </div>
           </div>
-          <p v-if="error" role="alert" class="warn">! {{ error }}</p>
-          <p class="dim">new sites start with a 30 min daily limit and a nudge before entering.</p>
+          <fieldset class="field">
+            <legend>start by</legend>
+            <div class="stack">
+              <label class="tick"
+                ><input v-model="start" type="radio" name="start" value="watch" /><span
+                  >counting for {{ WATCH_DAYS }} days, then suggesting a budget</span
+                ></label
+              >
+              <label class="tick"
+                ><input v-model="start" type="radio" name="start" value="limit" /><span
+                  >30 min/day and a nudge, right away</span
+                ></label
+              >
+            </div>
+          </fieldset>
         </section>
+      </template>
 
+      <template v-else-if="tab === 'nudges'">
         <section class="panel">
           <h2>nudges</h2>
           <p class="dim">before a site with a pause opens, the cat picks one of these:</p>
-          <fieldset class="row">
-            <legend>use</legend>
-            <label v-for="n in nudges" :key="n" class="tick chip">
+          <fieldset class="stack">
+            <legend class="sr-only">nudges</legend>
+            <label v-for="n in nudges" :key="n" class="tick">
               <input v-model="settings.nudges" type="checkbox" :value="n" @change="save" /><span>{{
                 nudgeNames[n]
               }}</span>
@@ -414,7 +792,8 @@ function status(site: Site) {
           <p v-if="!settings.nudges.length" class="dim">
             none picked, so the cat will just breathe.
           </p>
-          <label class="tick chip"
+          <h3>opening more tabs</h3>
+          <label class="tick"
             ><input v-model="settings.inherit" type="checkbox" @change="save" /><span
               >skip the nudge for tabs opened from a site you already passed</span
             ></label
@@ -424,7 +803,7 @@ function status(site: Site) {
             <li v-for="(a, i) in settings.alternatives" :key="a + i">
               <span class="grow">{{ a }}</span>
               <button
-                class="danger"
+                class="quiet"
                 @click="
                   settings.alternatives.splice(i, 1);
                   save();
@@ -445,132 +824,70 @@ function status(site: Site) {
             <button type="submit">add</button>
           </form>
         </section>
-
         <section class="panel">
-          <h2>watched sites ({{ settings.sites.length }})</h2>
-          <p v-if="!settings.sites.length" class="dim">nothing here yet. the cat is bored.</p>
-          <article v-for="site in settings.sites" :key="site.id" class="site">
-            <header class="row">
-              <strong class="grow">&gt; {{ site.targets.join(", ") }}</strong>
-              <button class="danger" @click="remove(site)">remove</button>
-            </header>
-            <p v-if="permissions[site.id] === false" role="alert" class="warn">
-              ! site access missing. remove and re-add this entry to grant it.
-            </p>
-            <p><span class="meter">{{ status(site).meter }}</span> {{ status(site).text }}</p>
-            <fieldset class="row">
-              <legend>policy</legend>
-              <label v-for="m in modes" :key="m.value" class="tick chip">
-                <input
-                  v-model="site.policy.mode"
-                  type="radio"
-                  :name="`mode-${site.id}`"
-                  :value="m.value"
-                  @change="updatePolicy(site)"
-                /><span>{{ m.label }}</span>
-              </label>
-            </fieldset>
-            <p class="dim">{{ modes.find((m) => m.value === site.policy.mode)?.hint }}</p>
-            <div v-if="site.policy.mode === 'limit'" class="row">
-              <label
-                >minutes/day
-                <input
-                  v-model.number="site.policy.minutes"
-                  type="number"
-                  min="1"
-                  @change="updatePolicy(site)"
-              /></label>
-              <button
-                v-for="n in [15, 30, 60, 120]"
-                :key="n"
-                :aria-pressed="site.policy.minutes === n"
-                @click="
-                  site.policy.minutes = n;
-                  updatePolicy(site);
-                "
-              >
-                {{ n }}
-              </button>
-            </div>
-            <label class="tick">
-              <input v-model="site.policy.pause" type="checkbox" @change="save" /><span
-                >pause with a nudge before entering</span
-              >
-            </label>
-            <label class="tick">
-              <input v-model="site.policy.grey" type="checkbox" @change="save" /><span
-                >grey out the page, so it's less tempting</span
-              >
-            </label>
-            <Schedule :site="site" @save="save" />
-          </article>
+          <h2>nap</h2>
+          <Nap v-model="settings" @save="save" />
         </section>
       </template>
 
-      <section v-else-if="tab === 'stats'" class="panel">
-        <h2>statistics</h2>
-        <fieldset class="row">
-          <legend>period</legend>
-          <label v-for="n in [7, 30]" :key="n" class="tick chip">
-            <input v-model="period" type="radio" name="period" :value="n" /><span
-              >{{ n }} days</span
-            >
-          </label>
-        </fieldset>
-        <pre
-          class="chart"
-        ><template v-for="h in history" :key="h.date"><span class="dim">{{ h.weekday.padEnd(4) }}{{ h.date.slice(5) }}</span> <span class="meter">{{ bar(h.ms, peak, 32) }}</span> {{ String(minutes(h.ms)).padStart(4) }} min
-</template></pre>
-        <h3>today by site</h3>
-        <p v-if="!settings.sites.length" class="dim">no sites yet.</p>
-        <pre
-          class="chart"
-        ><template v-for="site in settings.sites" :key="site.id">{{ site.targets[0]!.slice(0, 18).padEnd(19) }}<span class="meter">{{ bar(today[site.id] ?? 0, Math.max(60000, total), 24) }}</span> {{ String(minutes(today[site.id] ?? 0)).padStart(4) }} min
-</template></pre>
-        <button class="danger" @click="clearStats">clear statistics</button>
-      </section>
+      <Stats
+        v-else-if="tab === 'stats'"
+        :usage="usage"
+        :log="log"
+        :sites="settings.sites"
+        @clear="clearStats"
+      />
 
       <section v-else class="panel">
         <h2>appearance</h2>
-        <fieldset class="row">
-          <legend>show time on site</legend>
-          <label class="tick chip"
-            ><input v-model="settings.show.badge" type="checkbox" @change="save" /><span
-              >toolbar badge</span
-            ></label
-          >
-          <label class="tick chip"
-            ><input v-model="settings.show.page" type="checkbox" @change="save" /><span
-              >top-right of the page</span
-            ></label
-          >
+        <div class="field">
+          <span class="label">theme</span>
+          <div class="row">
+            <button
+              v-for="(colors, name) in themes"
+              :key="name"
+              class="theme"
+              :aria-pressed="themed(colors)"
+              :style="Object.fromEntries(Object.entries(colors).map(([k, v]) => [`--${k}`, v]))"
+              @click="
+                settings.colors = { ...colors };
+                save();
+              "
+            >
+              <b aria-hidden="true">=^.^=</b> {{ name }}
+            </button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="label">your own</span>
+          <div class="row">
+            <label v-for="(value, key) in settings.colors" :key="key" class="swatch"
+              ><input v-model="settings.colors[key]" type="color" @change="save" />{{ key }}</label
+            >
+          </div>
+          <p v-if="contrast < 4.5" role="status" class="warn">
+            ! text contrast is low ({{ contrast.toFixed(1) }}:1). pick a lighter text or darker
+            background.
+          </p>
+        </div>
+        <fieldset class="field">
+          <legend>show time</legend>
+          <div class="stack">
+            <label class="tick"
+              ><input v-model="settings.show.badge" type="checkbox" @change="save" /><span
+                >on the toolbar badge</span
+              ></label
+            >
+            <label class="tick"
+              ><input v-model="settings.show.page" type="checkbox" @change="save" /><span
+                >at the top right of the page</span
+              ></label
+            >
+          </div>
         </fieldset>
-        <p class="dim">themes:</p>
-        <div class="row">
-          <button
-            v-for="(colors, name) in themes"
-            :key="name"
-            @click="
-              settings.colors = { ...colors };
-              save();
-            "
-          >
-            <span v-for="c in colors" :key="c" :style="{ color: c }">█</span> {{ name }}
-          </button>
-        </div>
-        <p class="dim">or mix your own:</p>
-        <div class="row">
-          <label v-for="(value, key) in settings.colors" :key="key" class="swatch"
-            ><input v-model="settings.colors[key]" type="color" @change="save" />{{ key }}</label
-          >
-        </div>
-        <p v-if="contrast < 4.5" role="status" class="warn">
-          ! text contrast is low ({{ contrast.toFixed(1) }}:1). pick a lighter text or darker
-          background.
-        </p>
       </section>
     </main>
-    <footer>-- local to this browser. your time belongs to you. --</footer>
+    <footer v-if="page !== 'popup'">-- local to this browser. your time belongs to you. --</footer>
   </div>
 </template>
 <script lang="ts">
