@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { gateWatcher, type Answer } from "./gate";
+import { address, gateWatcher, type Answer } from "./gate";
 
 type Send = (type: "pause" | "check") => Promise<Answer | undefined>;
+it("makes addresses readable", () => {
+  expect(address("https://www.youtube.com/watch?v=1")).toBe("youtube.com/watch?v=1");
+  expect(address("https://www.youtube.com/")).toBe("youtube.com");
+  expect(address("https://x.com/caf%C3%A9")).toBe("x.com/café");
+  expect(address("https://x.com/%ff")).toBe("x.com/%ff");
+  expect(address("")).toBe("");
+});
 describe("gate watcher", () => {
   beforeEach(() => {
     vi.useFakeTimers();

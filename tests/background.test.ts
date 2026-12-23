@@ -459,6 +459,45 @@ it("hides feeds where the policy says so, and brings them back", async () => {
   await later(1000);
   expect(last()).toBeNull();
 });
+it("remembers what a gated tab showed, until the tab closes", async () => {
+  const b = (globalThis as any).browser;
+  const image = "data:image/jpeg;base64,cat";
+  b.scripting.executeScript.mockImplementation(async (o: any) =>
+    o.func.name === "picture" ? [{ result: image }] : [],
+  );
+  const url = tabs[0].url;
+  tabs[0].title = "Old video";
+  await import("../entrypoints/background");
+  await flush();
+  tabs[0].title = "Cats being cats";
+  await later(1000);
+  expect(session.pages).toEqual({ 1: { url, title: "Cats being cats" } });
+  spend(30);
+  let known: any;
+  b.tabs.update.mockImplementation(async () => {
+    known ??= structuredClone(session.pages);
+  });
+  await later(1000);
+  expect(known).toEqual({ 1: { url, title: "Cats being cats", image } });
+  tabs[0].url = "chrome-extension://test/gate.html#" + url;
+  tabs[0].title = "Cats being cats · nukoblock";
+  await later(1000);
+  expect(session.pages[1].title).toBe("Cats being cats");
+  tabs = [];
+  await later(1000);
+  expect(session.pages).toEqual({});
+});
+it("gates a page that never answers with a picture", async () => {
+  spend(30);
+  const b = (globalThis as any).browser;
+  b.scripting.executeScript.mockImplementation(() => new Promise(() => {}));
+  await import("../entrypoints/background");
+  await flush();
+  expect(b.tabs.update).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(400);
+  await flush();
+  expect(b.tabs.update).toHaveBeenCalledTimes(2);
+});
 it("lets everything through during a nap, and keeps counting", async () => {
   spend(45);
   local.settings.sites[0].policy.pause = true;

@@ -27,7 +27,7 @@ import {
   type Site,
 } from "./model";
 import { hides } from "./feeds";
-import { gateWatcher, type Answer } from "./gate";
+import { address, gateWatcher, type Answer, type Page } from "./gate";
 import type { Mood } from "./faces";
 import Cat from "./Cat.vue";
 import Meter from "./Meter.vue";
@@ -115,6 +115,24 @@ const preview = computed(() => {
 });
 const destination = location.hash.slice(1);
 const host = URL.canParse(destination) ? new URL(destination).hostname.replace(www, "") : "";
+const shown = ref<Page>();
+const pageTitle = computed(() => shown.value?.title || address(destination));
+if (props.page === "gate")
+  // The page's name comes first, since that's all a narrow tab has room for.
+  watchEffect(() => {
+    document.title = pageTitle.value ? `${pageTitle.value} · nukoblock` : "nukoblock";
+  });
+// The background forgets when the browser closes; the tab's own storage is restored along with it.
+async function recall() {
+  const id = (await browser.tabs.getCurrent())?.id ?? -1;
+  const { pages } = await browser.storage.session.get("pages");
+  const page =
+    (pages as Record<number, Page> | undefined)?.[id] ??
+    (JSON.parse(sessionStorage.getItem("page") ?? "null") as Page | null);
+  if (page?.url !== destination) return;
+  shown.value = page;
+  sessionStorage.setItem("page", JSON.stringify(page));
+}
 const active = computed(() => inForce(settings.value));
 const elsewhere = (site: Site) =>
   site.targets.some((t) => settings.value.sites.some((s) => s.targets.includes(t)));
@@ -236,6 +254,8 @@ const total = computed(() => Object.values(today.value).reduce((a, b) => a + b, 
 let timer: ReturnType<typeof setInterval> | undefined;
 let countdown: ReturnType<typeof setInterval> | undefined;
 onMounted(async () => {
+  // Not awaited, and allowed to fail: the gate works without knowing the page.
+  if (props.page === "gate") void recall().catch(console.error);
   const stored = await browser.storage.local.get(["settings", "usage", "log"]);
   settings.value = validateSettings(stored.settings ?? structuredClone(defaults));
   usage.value = (stored.usage as typeof usage.value) ?? {};
@@ -399,6 +419,10 @@ function tags(site: Site) {
       <p class="bubble" role="status">{{ bubble }}</p>
       <Cat :mood="mood" />
       <h1 class="sr-only">Nukoblock</h1>
+      <figure v-if="pageTitle && pageTitle !== host" class="was">
+        <img v-if="shown?.image" :src="shown.image" alt="" />
+        <figcaption :title="pageTitle">{{ pageTitle }}</figcaption>
+      </figure>
       <p class="dim where">
         <template v-if="host"
           ><strong>{{ host }}</strong> · {{ visit.today }} min today ·

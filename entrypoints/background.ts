@@ -21,10 +21,12 @@ import {
   type Settings,
 } from "../lib/model";
 import { feedFor, type FeedRule } from "../lib/feeds";
+import type { Page } from "../lib/gate";
 
 const webUrl = /^https?:\/\//i;
 
 type Usage = Record<string, Record<string, number>>;
+type Gated = { id: number; url: string };
 type Grant = { site: string; last: number; until?: number; minutes?: number };
 type Session = {
   grants: Record<number, Grant>;
@@ -146,6 +148,7 @@ export default defineBackground(() => {
       typeof browser.declarativeNetRequest.updateDynamicRules
     >[0]["addRules"] = [];
     const allowances: typeof rules = [];
+    const gated: Gated[] = [];
     let id = 1,
       allowId = 100000;
     for (const site of sites) {
@@ -193,8 +196,7 @@ export default defineBackground(() => {
         if (tab.id === undefined || siteFor(tab.url ?? "", sites)?.id !== site.id) continue;
         if (blocked || (policy.pause && session.grants[tab.id]?.site !== site.id)) {
           active.delete(site.id);
-          // Fails if the tab just closed or is being dragged; the next reconcile retries.
-          await browser.tabs.update(tab.id, { url: gateUrl(tab.url!) }).catch(() => {});
+          gated.push({ id: tab.id, url: tab.url! });
           continue;
         }
         if (!tab.active) continue;
@@ -222,6 +224,10 @@ export default defineBackground(() => {
         }
       }
     }
+    await remember(tabs, sites, gated);
+    // Fails if the tab just closed or is being dragged; the next reconcile retries.
+    for (const tab of gated)
+      await browser.tabs.update(tab.id, { url: gateUrl(tab.url) }).catch(() => {});
     await browser.action.setBadgeBackgroundColor({ color: settings.colors.accent! });
     await browser.action.setBadgeTextColor?.({ color: settings.colors.background! });
     for (const tab of tabs) {
@@ -284,6 +290,34 @@ export default defineBackground(() => {
     await browser.storage.session.set({
       runtime: { ...session, active: [...active], checkpoint: now },
     });
+  }
+  // Remembers what each watched tab shows, so its gate can say which page it was.
+  // Kept apart from the runtime state, which is rewritten far more often. The gate reads it directly.
+  async function remember(tabs: Browser.tabs.Tab[], sites: ActiveSite[], gated: Gated[]) {
+    const stored = await browser.storage.session.get("pages");
+    const pages = (stored.pages as Record<number, Page>) ?? {};
+    let changed = false;
+    for (const key of Object.keys(pages))
+      if (!tabs.some((t) => t.id === Number(key))) {
+        delete pages[Number(key)];
+        changed = true;
+      }
+    for (const { id, url, title } of tabs) {
+      if (id === undefined || !url || !title || !siteFor(url, sites)) continue;
+      if (pages[id]?.url === url && pages[id].title === title) continue;
+      pages[id] = { url, title };
+      changed = true;
+    }
+    await Promise.all(
+      gated.map(async ({ id, url }) => {
+        const image = await pictureOf(id);
+        if (!image || pages[id]?.url !== url) return;
+        pages[id].image = image;
+        changed = true;
+      }),
+    );
+    // Only a nicety: running out of room must not stop the gate.
+    if (changed) await browser.storage.session.set({ pages }).catch(console.error);
   }
   const run = () => {
     void serialize(reconcile);
@@ -445,6 +479,60 @@ const gateUrl = (url: string) => browser.runtime.getURL("/gate.html") + "#" + ur
 function allowed(settings: Settings, id: string, usage: Usage) {
   const saved = settings.sites.find((s) => s.id === id);
   return !saved || allowance(policyFor(saved), usage[day()]?.[id] ?? 0) > 0;
+}
+
+// A picture of a tab about to be gated. Slow or sleeping pages go without, as the queue waits for this.
+async function pictureOf(tabId: number) {
+  const shot = browser.scripting
+    .executeScript({ target: { tabId }, injectImmediately: true, func: picture })
+    .then(([frame]) => frame?.result)
+    .catch(() => undefined);
+  return Promise.race([
+    shot,
+    new Promise<undefined>((resolve) => setTimeout(resolve, 400, undefined)),
+  ]);
+}
+
+// Runs inside the page: a small copy of the biggest video or image in view, if the site allows copying it.
+async function picture() {
+  const visible = (element: Element) => {
+    const { left, right, top, bottom } = element.getBoundingClientRect();
+    const width = Math.min(right, innerWidth) - Math.max(left, 0),
+      height = Math.min(bottom, innerHeight) - Math.max(top, 0);
+    return width > 0 && height > 0 ? width * height : 0;
+  };
+  const draw = (source: CanvasImageSource, width: number, height: number) => {
+    const scale = Math.min(1, 320 / width, 180 / height);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    canvas.getContext("2d")!.drawImage(source, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.7);
+  };
+  let best: HTMLVideoElement | HTMLImageElement | undefined,
+    most = 20000; // Leaves out avatars and icons.
+  for (const element of document.querySelectorAll<HTMLVideoElement | HTMLImageElement>(
+    "video, img",
+  )) {
+    const area = visible(element);
+    if (area > most) [best, most] = [element, area];
+  }
+  try {
+    if (best instanceof HTMLVideoElement)
+      return best.readyState > 1 ? draw(best, best.videoWidth, best.videoHeight) : undefined;
+    if (!best) return;
+    // Images from another host can only be copied when loaded again with its consent.
+    const copy = new Image();
+    copy.crossOrigin = "anonymous";
+    await new Promise((resolve, reject) => {
+      copy.addEventListener("load", resolve);
+      copy.addEventListener("error", reject);
+      copy.src = best.currentSrc;
+    });
+    return draw(copy, copy.naturalWidth, copy.naturalHeight);
+  } catch {
+    return;
+  }
 }
 
 // Runs inside the page: hides its feed, or shows it again.

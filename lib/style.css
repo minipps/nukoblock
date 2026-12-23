@@ -161,6 +161,31 @@ pre {
   border: solid var(--accent);
   border-width: 0 1px 1px 0;
 }
+/* What the tab showed. Small and grey, so it reminds without tempting. */
+.was {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: min(100%, 52ch);
+  margin: 20px 0 0;
+  text-align: left;
+}
+.was img {
+  flex: none;
+  max-width: 112px;
+  max-height: 64px;
+  border: 1px solid var(--line);
+  filter: grayscale(1);
+  opacity: 0.8;
+}
+.was figcaption {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
 .where {
   margin: 20px 0 0;
 }
@@ -226,6 +251,7 @@ pre {
     padding: 6px 16px;
     margin-bottom: 16px;
   }
+  .was,
   .where {
     margin-top: 12px;
   }

@@ -19,6 +19,7 @@ A local-only browser extension for Chrome and Firefox that sets daily time budge
 - Several sites can share one budget.
 - Before a site opens, the cat asks something and you pick a visit of 5, 15 or 30 min, or leave. The page warns you at about 5 min and 1 min left.
 - Rules can get stricter at any time, but today's never get looser than when the day began. Easier rules start the next day. Days run from 4:00 to 4:00.
+- A paused or blocked tab keeps the page's title in its name, and shows a small grey picture of the page when the site allows it.
 - When a budget runs out you can get 5 more minutes after a wait. The wait doubles each time that day.
 - Feeds can be hidden while the rest of the site works: YouTube home, Shorts and up-next; Reddit home, popular and all; the For You tab on Twitter / X; Instagram Reels.
 - Planned breaks from the rules ("naps") start tomorrow at the earliest and end by themselves.
