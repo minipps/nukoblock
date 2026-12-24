@@ -18,6 +18,19 @@ export type Answer = {
 // What a tab showed before the gate took its place. The image is a small data URL.
 export type Page = { url: string; title: string; image?: string };
 
+// The same, kept on disk by address, so a gate still knows its page after the browser restarts.
+export type Kept = Record<string, Page & { at: number }>;
+
+// Drops pages that no open gate shows once they are a week old, and the oldest when there are too many.
+export function prune(kept: Kept, open: Set<string>, now: number): Kept {
+  return Object.fromEntries(
+    Object.entries(kept)
+      .filter(([url, { at }]) => open.has(url) || now - at < 7 * 86400000)
+      .sort(([, a], [, b]) => b.at - a.at)
+      .slice(0, 100),
+  );
+}
+
 // A readable address, for pages that were gated before they ever loaded.
 export function address(url: string) {
   if (!URL.canParse(url)) return "";

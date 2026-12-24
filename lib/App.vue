@@ -27,7 +27,7 @@ import {
   type Site,
 } from "./model";
 import { hides } from "./feeds";
-import { address, gateWatcher, type Answer, type Page } from "./gate";
+import { address, gateWatcher, type Answer, type Kept, type Page } from "./gate";
 import type { Mood } from "./faces";
 import Cat from "./Cat.vue";
 import Meter from "./Meter.vue";
@@ -122,16 +122,22 @@ if (props.page === "gate")
   watchEffect(() => {
     document.title = pageTitle.value ? `${pageTitle.value} · nukoblock` : "nukoblock";
   });
-// The background forgets when the browser closes; the tab's own storage is restored along with it.
+// Knows the page from this session, from disk after a restart, or by name from the tab's own storage.
 async function recall() {
   const id = (await browser.tabs.getCurrent())?.id ?? -1;
   const { pages } = await browser.storage.session.get("pages");
-  const page =
-    (pages as Record<number, Page> | undefined)?.[id] ??
-    (JSON.parse(sessionStorage.getItem("page") ?? "null") as Page | null);
-  if (page?.url !== destination) return;
-  shown.value = page;
-  sessionStorage.setItem("page", JSON.stringify(page));
+  const { kept } = await browser.storage.local.get("kept");
+  const saved = (kept as Kept | undefined)?.[destination];
+  const page = [
+    (pages as Record<number, Page> | undefined)?.[id],
+    saved,
+    JSON.parse(sessionStorage.getItem("page") ?? "null") as Page | null,
+  ].find((p) => p?.url === destination);
+  if (!page) return;
+  const { url, title, image = saved?.image } = page;
+  shown.value = { url, title, image };
+  // Without the picture: Firefox only restores a tab's storage while it is small.
+  sessionStorage.setItem("page", JSON.stringify({ url, title }));
 }
 const active = computed(() => inForce(settings.value));
 const elsewhere = (site: Site) =>
