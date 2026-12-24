@@ -26,7 +26,7 @@
     "@e18e/eslint-plugin": "^0.8.1",
     "@types/node": "^26.6.11",
     "@wxt-dev/module-vue": "^1.0.0",
-    "oxfmt": "^0.82.0",
+    "oxfmt": "^0.83.0",
     "oxlint": "^1.97.0",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2",
