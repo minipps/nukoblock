@@ -487,6 +487,35 @@ it("remembers what a gated tab showed, until the tab closes", async () => {
   await later(1000);
   expect(session.pages).toEqual({});
 });
+it("keeps gated pages on disk for after a restart, but not private ones", async () => {
+  const b = (globalThis as any).browser;
+  const image = "data:image/jpeg;base64,cat";
+  b.scripting.executeScript.mockImplementation(async (o: any) =>
+    o.func.name === "picture" ? [{ result: image }] : [],
+  );
+  tabs[0].title = "Cats being cats";
+  tabs[1].title = "Secret cats";
+  tabs[1].incognito = true;
+  await import("../entrypoints/background");
+  await flush();
+  expect(local.kept).toBeUndefined();
+  spend(30);
+  let known: any;
+  b.tabs.update.mockImplementation(async () => {
+    known ??= structuredClone(local.kept);
+  });
+  await later(1000);
+  const url = tabs[0].url;
+  expect(known).toEqual({
+    [url]: { url, title: "Cats being cats", image, at: expect.any(Number) },
+  });
+  // Browser restart: the session is forgotten, what is on disk stays.
+  tabs = [{ id: 7, url: "chrome-extension://test/gate.html#" + url, active: true, windowId: 1 }];
+  b.runtime.onStartup.addListener.mock.calls[0][0]();
+  await flush();
+  expect(session.pages ?? {}).toEqual({});
+  expect(local.kept[url]).toMatchObject({ title: "Cats being cats", image });
+});
 it("gates a page that never answers with a picture", async () => {
   spend(30);
   const b = (globalThis as any).browser;

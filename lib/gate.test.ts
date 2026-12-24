@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { address, gateWatcher, type Answer } from "./gate";
+import { address, gateWatcher, prune, type Answer, type Kept } from "./gate";
 
 type Send = (type: "pause" | "check") => Promise<Answer | undefined>;
 it("makes addresses readable", () => {
@@ -8,6 +8,24 @@ it("makes addresses readable", () => {
   expect(address("https://x.com/caf%C3%A9")).toBe("x.com/café");
   expect(address("https://x.com/%ff")).toBe("x.com/%ff");
   expect(address("")).toBe("");
+});
+it("drops kept pages that are old and closed, or too many", () => {
+  const now = 1e12,
+    week = 7 * 86400000;
+  const page = (url: string, at: number) => ({ url, title: url, at });
+  const kept: Kept = {
+    open: page("open", now - 2 * week),
+    old: page("old", now - week),
+    recent: page("recent", now - week + 1),
+  };
+  expect(Object.keys(prune(kept, new Set(["open"]), now)).sort()).toEqual(["open", "recent"]);
+  const many = Object.fromEntries(
+    Array.from({ length: 150 }, (_, i) => [`p${i}`, page(`p${i}`, now - i)]),
+  );
+  const left = prune(many, new Set(), now);
+  expect(Object.keys(left)).toHaveLength(100);
+  expect(left.p0).toBeDefined();
+  expect(left.p100).toBeUndefined();
 });
 describe("gate watcher", () => {
   beforeEach(() => {

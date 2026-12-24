@@ -21,7 +21,7 @@ import {
   type Settings,
 } from "../lib/model";
 import { feedFor, type FeedRule } from "../lib/feeds";
-import type { Page } from "../lib/gate";
+import { prune, type Kept, type Page } from "../lib/gate";
 
 const webUrl = /^https?:\/\//i;
 
@@ -318,6 +318,28 @@ export default defineBackground(() => {
     );
     // Only a nicety: running out of room must not stop the gate.
     if (changed) await browser.storage.session.set({ pages }).catch(console.error);
+    await keep(tabs, pages, gated).catch(console.error);
+  }
+  // Session storage is lost when the browser closes, and Firefox doesn't restore a tab's own storage
+  // once it holds more than 2048 characters, which any picture does. So gated pages also go to disk.
+  async function keep(tabs: Browser.tabs.Tab[], pages: Record<number, Page>, gated: Gated[]) {
+    const now = Date.now();
+    const fresh: Kept = {};
+    for (const { id, url } of gated) {
+      const page = pages[id];
+      // Private tabs leave nothing behind.
+      if (page?.url !== url || tabs.find((t) => t.id === id)?.incognito) continue;
+      // Of two tabs on the same page, one with a picture wins.
+      if (page.image || !fresh[url]) fresh[url] = { ...page, at: now };
+    }
+    if (!Object.keys(fresh).length) return;
+    const stored = await browser.storage.local.get("kept");
+    const prefix = gateUrl("");
+    const open = new Set(
+      tabs.flatMap((t) => (t.url?.startsWith(prefix) ? [t.url.slice(prefix.length)] : [])),
+    );
+    const kept = prune({ ...(stored.kept as Kept), ...fresh }, open, now);
+    await browser.storage.local.set({ kept });
   }
   const run = () => {
     void serialize(reconcile);
