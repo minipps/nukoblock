@@ -19,6 +19,8 @@ export default defineConfig({
       "idle",
       "declarativeNetRequestWithHostAccess",
     ],
+    // Asked for when the stand-up timer is turned on.
+    optional_permissions: ["notifications"],
     optional_host_permissions: ["http://*/*", "https://*/*"],
     web_accessible_resources: [{ resources: ["gate.html"], matches: ["<all_urls>"] }],
     action: {

@@ -64,11 +64,13 @@ describe("nudges", () => {
     expect(pickNudge([], undefined, 0.5)).toBe("breathe");
   });
   it("fills nudge settings for older saved settings", () => {
-    const { nudges, alternatives, show, inherit, ...old } = structuredClone(defaults);
+    const { nudges, alternatives, show, inherit, stand, ...old } = structuredClone(defaults);
     const s = validateSettings(old);
     expect(s.show).toEqual(show);
     expect(s.inherit).toBe(inherit);
     expect(s.nudges).toEqual(nudges);
+    expect(s.stand).toEqual(stand);
+    expect(s.stand.on).toBe(false);
     expect(s.alternatives).toEqual(alternatives);
   });
 });
@@ -218,4 +220,12 @@ describe("suggested budget", () => {
     expect(suggest(usage, "a", now)).toEqual({ average: 30, minutes: 25 });
     expect(suggest({}, "a", now)).toEqual({ average: 0, minutes: 5 });
   });
+});
+it("refuses a stand-up timer that makes no sense", () => {
+  const s = structuredClone(defaults);
+  for (const minutes of [0, 9, 241, NaN, "45"])
+    expect(() => validateSettings({ ...s, stand: { ...s.stand, minutes } })).toThrow(
+      "Unsupported or invalid settings",
+    );
+  expect(validateSettings({ ...s, stand: { ...s.stand, minutes: 30 } }).stand.minutes).toBe(30);
 });
