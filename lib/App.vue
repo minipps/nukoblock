@@ -33,6 +33,8 @@ import Cat from "./Cat.vue";
 import Meter from "./Meter.vue";
 import Nap from "./Nap.vue";
 import Schedule from "./Schedule.vue";
+import Stand from "./Stand.vue";
+import StandTimer from "./StandTimer.vue";
 import Stats from "./Stats.vue";
 import Suggest from "./Suggest.vue";
 import "./style.css";
@@ -58,7 +60,7 @@ const input = ref(""),
   suggestions = ref<string[]>([]),
   alternative = ref(""),
   current = ref("");
-const tabs = { sites: "sites", nudges: "nudges & nap", stats: "stats", look: "look" };
+const tabs = { sites: "sites", nudges: "nudges & breaks", stats: "stats", look: "look" };
 const nudgeNames: Record<Nudge, string> = {
   breathe: "breathe",
   elsewhere: "do this instead",
@@ -273,6 +275,10 @@ onMounted(async () => {
     input.value = decodeURIComponent(location.hash.slice(5));
     window.history.replaceState(null, "", location.pathname);
     addBox.value?.focus();
+  }
+  if (props.page === "options" && location.hash === "#stand") {
+    tab.value = "nudges";
+    window.history.replaceState(null, "", location.pathname);
   }
   if (props.page === "gate") {
     suggestions.value = settings.value.alternatives.toSorted(() => Math.random() - 0.5).slice(0, 3);
@@ -522,6 +528,9 @@ function tags(site: Site) {
       </template>
     </main>
 
+    <!-- ───────────── time to stand up ───────────── -->
+    <Stand v-else-if="page === 'stand'" :minutes="settings.stand.minutes" />
+
     <!-- ───────────── popup ───────────── -->
     <main v-else-if="page === 'popup'">
       <header class="hero">
@@ -557,6 +566,10 @@ function tags(site: Site) {
       <details>
         <summary>nap</summary>
         <Nap v-model="settings" @save="save" />
+      </details>
+      <details>
+        <summary>stand-up timer</summary>
+        <StandTimer v-model="settings" popup @save="save" />
       </details>
     </main>
 
@@ -853,6 +866,10 @@ function tags(site: Site) {
             />
             <button type="submit">add</button>
           </form>
+        </section>
+        <section class="panel">
+          <h2>stand-up timer</h2>
+          <StandTimer v-model="settings" @save="save" />
         </section>
         <section class="panel">
           <h2>nap</h2>

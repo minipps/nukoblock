@@ -23,6 +23,9 @@ A local-only browser extension for Chrome and Firefox that sets daily time budge
 - When a budget runs out you can get 5 more minutes after a wait. The wait doubles each time that day.
 - Feeds can be hidden while the rest of the site works: YouTube home, Shorts and up-next; Reddit home, popular and all; the For You tab on Twitter / X; Instagram Reels.
 - Planned breaks from the rules ("naps") start tomorrow at the earliest and end by themselves.
+- An optional stand-up timer opens a tab after 45 min at the computer (or 10 to 240), with a short walk, a stretch and a reason. It can also send a notification and try to raise the browser when you're in another app.
+- The stand-up timer pauses when you're idle for 2 min, and starts over after 5 min away. It waits for calls and full-screen videos in the browser; calls in other apps go unnoticed.
+- Firefox on Linux often can't see input in other apps, so there the timer keeps counting while another app is in front, even if you've left.
 - Sites can be greyed out to make them less engaging, always or only during a weekly window.
 - Weekly windows override the base budget. Overnight windows count toward the day they start.
 - Time counts for the focused tab while you're active, and for audible tabs. Multiple tabs of one site count once.

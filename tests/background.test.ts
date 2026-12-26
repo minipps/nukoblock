@@ -1,4 +1,4 @@
-import { beforeEach, afterEach, it, expect, vi } from "vitest";
+import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import { day, defaults } from "../lib/model";
 
 let local: Record<string, any>, session: Record<string, any>, tabs: any[], alarm: () => void;
@@ -46,6 +46,9 @@ beforeEach(() => {
     clear: async () => {
       for (const key of Object.keys(data)) delete data[key];
     },
+    remove: async (key: string) => {
+      delete data[key];
+    },
   });
   vi.stubGlobal("defineBackground", (fn: () => void) => fn());
   vi.stubGlobal("browser", {
@@ -60,8 +63,19 @@ beforeEach(() => {
       onUpdated: event(),
       onRemoved: event(),
       update: vi.fn<() => Promise<void>>(async () => {}),
+      get: async (id: number) => tabs.find((t) => t.id === id),
+      create: vi.fn<(tab: any) => Promise<any>>(async (tab) => {
+        tabs.forEach((t) => (t.active = false));
+        const opened = { ...tab, id: 90 + tabs.length, windowId: 1 };
+        tabs.push(opened);
+        return opened;
+      }),
+      remove: vi.fn<(id: number) => Promise<void>>(async (id) => {
+        tabs = tabs.filter((t) => t.id !== id);
+      }),
     },
     windows: {
+      update: vi.fn<() => Promise<void>>(async () => {}),
       getLastFocused: async () => ({ id: 1, focused: true }),
       onFocusChanged: event(),
     },
@@ -91,7 +105,7 @@ beforeEach(() => {
       onHistoryStateUpdated: event(),
       onReferenceFragmentUpdated: event(),
     },
-    permissions: { onRemoved: event() },
+    permissions: { onRemoved: event(), onAdded: event() },
     action: {
       setBadgeText: vi.fn<() => Promise<void>>(async () => {}),
       setBadgeBackgroundColor: vi.fn<() => void>(),
@@ -540,4 +554,192 @@ it("lets everything through during a nap, and keeps counting", async () => {
   vi.setSystemTime(new Date(2026, 10, 13, 4, 0, 1));
   await later(0);
   expect(b.tabs.update).toHaveBeenCalled();
+});
+
+describe("the stand-up timer", () => {
+  const page = "chrome-extension://test/stand.html";
+  const pass = async (minutes: number) => {
+    for (let i = 0; i < minutes * 2; i++) {
+      vi.advanceTimersByTime(30000);
+      alarm();
+      await flush();
+    }
+  };
+  const begin = async (stand = {}) => {
+    tabs = [{ id: 1, url: "https://example.com/", active: true, windowId: 1 }];
+    local.settings.stand = { on: true, minutes: 45, forward: false, ...stand };
+    await import("../entrypoints/background");
+    await flush();
+  };
+  const answer = async (type: string) => {
+    const listener = vi.mocked(browser.runtime.onMessage.addListener).mock.calls[0]![0] as any;
+    await listener({ type }, { url: page, tab: tabs.find((t) => t.url === page) });
+    await flush();
+  };
+  const touch = (state: "active" | "idle") => {
+    browser.idle.queryState = async () => state;
+  };
+  const notify = () => {
+    const notifications = {
+      create: vi.fn<() => Promise<string>>(async () => "stand"),
+      clear: vi.fn<() => Promise<boolean>>(async () => true),
+      onClicked: event(),
+    };
+    Object.assign(browser, { notifications });
+    return notifications;
+  };
+  it("does nothing until it is turned on", async () => {
+    await begin({ on: false });
+    await pass(120);
+    expect(browser.tabs.create).not.toHaveBeenCalled();
+    expect(session.stand).toBeUndefined();
+  });
+  it("opens its page once when time is up, next to the tab it interrupts", async () => {
+    await begin();
+    await pass(44.5);
+    expect(browser.tabs.create).not.toHaveBeenCalled();
+    await pass(1);
+    expect(browser.tabs.create).toHaveBeenCalledExactlyOnceWith({
+      url: page,
+      active: true,
+      windowId: 1,
+      openerTabId: 1,
+    });
+    await pass(30);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(1);
+  });
+  it("comes back to an ignored page after another round, without opening a second", async () => {
+    await begin();
+    await pass(91);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(1);
+    expect(browser.tabs.update).toHaveBeenCalledWith(91, { active: true });
+  });
+  it("starts over after standing up, and asks sooner after a snooze", async () => {
+    await begin();
+    await pass(47);
+    await answer("stood");
+    await pass(44);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(1);
+    await pass(1.5);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(2);
+    await answer("snooze");
+    await pass(4.5);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(2);
+    await pass(1);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(3);
+  });
+  it("closes the page of someone who walked off, but never a page they opened in it", async () => {
+    await begin();
+    await pass(45);
+    touch("idle");
+    await pass(4.5);
+    expect(browser.tabs.remove).not.toHaveBeenCalled();
+    await pass(1);
+    expect(browser.tabs.remove).toHaveBeenCalledExactlyOnceWith(91);
+    touch("active");
+    await pass(45.5);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(2);
+    tabs.at(-1).url = "https://example.com/elsewhere";
+    touch("idle");
+    await pass(10);
+    expect(browser.tabs.remove).toHaveBeenCalledTimes(1);
+  });
+  it("closes the page after the computer slept", async () => {
+    await begin();
+    await pass(45);
+    vi.advanceTimersByTime(600000);
+    alarm();
+    await flush();
+    expect(browser.tabs.remove).toHaveBeenCalledExactlyOnceWith(91);
+    expect(session.stand).toMatchObject({ sat: 0 });
+    expect(session.stand.tab).toBeUndefined();
+  });
+  it("does not count time away, unless a video is playing in front", async () => {
+    await begin();
+    touch("idle");
+    tabs.push({ id: 2, url: "https://music.example/", active: false, windowId: 1, audible: true });
+    await pass(120);
+    expect(browser.tabs.create).not.toHaveBeenCalled();
+    tabs[0].audible = true;
+    await pass(46);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(1);
+  });
+  it("waits for a call to end, silences included", async () => {
+    await begin();
+    tabs.push({ id: 2, url: "https://meet.google.com/abc", active: false, windowId: 1 });
+    tabs[1].audible = true;
+    await pass(60);
+    tabs[1].audible = false;
+    await pass(1.5);
+    expect(browser.tabs.create).not.toHaveBeenCalled();
+    expect(session.stand.held).toBe(true);
+    await pass(1);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(1);
+    expect(session.stand.held).toBeUndefined();
+  });
+  it("waits for a full-screen video to end, but not for a silent full screen", async () => {
+    await begin();
+    const windows = { id: 1, focused: true, state: "fullscreen" };
+    browser.windows.getLastFocused = async () => windows as any;
+    tabs[0].audible = true;
+    await pass(60);
+    expect(browser.tabs.create).not.toHaveBeenCalled();
+    tabs[0].audible = false;
+    await pass(2.5);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(1);
+  });
+  it("counts work in other apps in Firefox on Linux, which can't see it", async () => {
+    browser.runtime.getURL = (path: string) => "moz-extension://test" + path;
+    let os = "linux";
+    Object.assign(browser.runtime, { getPlatformInfo: async () => ({ os }) });
+    await begin();
+    touch("idle");
+    browser.windows.getLastFocused = async () => ({ id: 1, focused: false }) as any;
+    await pass(45);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(1);
+    // Nobody reacts for 5 minutes, so the page goes away and the next round begins.
+    await pass(4.5);
+    expect(browser.tabs.remove).not.toHaveBeenCalled();
+    await pass(1);
+    expect(browser.tabs.remove).toHaveBeenCalledTimes(1);
+    await pass(46);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(2);
+    // Elsewhere being idle means what it says.
+    os = "win";
+    await browser.tabs.remove(tabs.at(-1).id);
+    await pass(120);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(2);
+  });
+  it("goes back to the tab it interrupted", async () => {
+    await begin();
+    await pass(45);
+    await answer("skip");
+    expect(browser.tabs.update).toHaveBeenCalledWith(1, { active: true });
+    expect(tabs.map((t) => t.id)).toEqual([1]);
+  });
+  it("notifies only when another app is in front, and raises the browser only if asked", async () => {
+    const { create, clear } = notify();
+    await begin();
+    await pass(45);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(1);
+    expect(create).not.toHaveBeenCalled();
+    browser.windows.getLastFocused = async () => ({ id: 1, focused: false }) as any;
+    await pass(45.5);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(browser.windows.update).not.toHaveBeenCalled();
+    await browser.tabs.remove(91);
+    await pass(0.5);
+    expect(clear).toHaveBeenCalledWith("stand");
+    local.settings.stand.forward = true;
+    await pass(45);
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(browser.windows.update).toHaveBeenCalledExactlyOnceWith(1, { focused: true });
+  });
+  it("works without permission to notify", async () => {
+    await begin();
+    browser.windows.getLastFocused = async () => ({ id: 1, focused: false }) as any;
+    await pass(45);
+    expect(browser.tabs.create).toHaveBeenCalledTimes(1);
+    expect(session.stand.tab).toBe(91);
+  });
 });

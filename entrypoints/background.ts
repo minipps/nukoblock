@@ -22,6 +22,7 @@ import {
 } from "../lib/model";
 import { feedFor, type FeedRule } from "../lib/feeds";
 import { prune, type Kept, type Page } from "../lib/gate";
+import { IDLE_SECONDS, isCall, sit, SNOOZE_MINUTES, type Sitting } from "../lib/stand";
 
 const webUrl = /^https?:\/\//i;
 
@@ -341,11 +342,132 @@ export default defineBackground(() => {
     const kept = prune({ ...(stored.kept as Kept), ...fresh }, open, now);
     await browser.storage.local.set({ kept });
   }
+  // Counts the time at the computer, in any app, and asks to stand up when there was enough of it.
+  async function watchSitting() {
+    const { settings } = await state();
+    const stored = await browser.storage.session.get("stand");
+    const before = stored.stand as Sitting | undefined;
+    if (!settings.stand.on) {
+      if (before) await browser.storage.session.remove("stand");
+      return;
+    }
+    const now = Date.now();
+    const tabs = await browser.tabs.query({});
+    const focus = await browser.windows.getLastFocused();
+    const idle = await browser.idle.queryState(IDLE_SECONDS);
+    // Nobody touches the mouse during a video or a call. Music in a background tab says nothing.
+    const watching =
+      focus.state !== "minimized" &&
+      tabs.some((t) => t.active && t.windowId === focus.id && t.audible && !t.mutedInfo?.muted);
+    // Only full screen with sound: some people keep their browser in full screen all day.
+    const heard =
+      (watching && focus.state === "fullscreen") ||
+      tabs.some((t) => t.audible && isCall(t.url ?? ""));
+    // Calls and films have silences, so they count for two more minutes.
+    const busy = heard ? now : before?.busy;
+    const engaged = busy !== undefined && now - busy < 120000;
+    // Once the page is open, not even touching it does look like someone left.
+    const elsewhere = !focus.focused && before?.tab === undefined && (await blind());
+    const here = watching || engaged || elsewhere;
+    const s = sit(before, now, idle === "idle" && here ? "active" : idle);
+    if (busy !== undefined) s.busy = busy;
+    if (s.tab !== undefined) {
+      const tab = tabs.find((t) => t.id === s.tab);
+      // A new tab has no address yet. One that went elsewhere is no longer ours to close.
+      const open = tab && (!tab.url || tab.url === "about:blank" || tab.url === standUrl());
+      // Whoever was away this long has stood up, so there is nothing left to ask.
+      if (open && s.rested) await closePage(s.tab).catch(console.error);
+      if (!open || s.rested) {
+        delete s.tab;
+        await browser.notifications?.clear("stand");
+      }
+    }
+    delete s.held;
+    if (s.away === undefined && s.sat >= settings.stand.minutes * 60000) {
+      if (engaged) s.held = true;
+      else {
+        const from = tabs.find((t) => t.active && t.windowId === focus.id && !t.incognito);
+        s.tab = await askToStand(s.tab, from, focus, settings);
+        // Goes on counting, so a tab left open and ignored comes back after another round.
+        s.sat = 0;
+      }
+    }
+    await browser.storage.session.set({ stand: s });
+  }
+  // Goes back to the interrupted tab. Left alone, the browser may pick one that was opened from it.
+  async function closePage(id: number) {
+    const { active, openerTabId } = await browser.tabs.get(id);
+    if (active && openerTabId !== undefined)
+      await browser.tabs.update(openerTabId, { active: true }).catch(() => {});
+    await browser.tabs.remove(id);
+  }
+  async function askToStand(
+    open: number | undefined,
+    from: Browser.tabs.Tab | undefined,
+    focus: Browser.windows.Window,
+    settings: Settings,
+  ) {
+    const page = { url: standUrl(), active: true };
+    const tab =
+      open !== undefined
+        ? await browser.tabs.update(open, { active: true })
+        : // With an opener, closing the page leads back to it. Not every window can hold one.
+          await browser.tabs
+            .create({ ...page, windowId: from?.windowId, openerTabId: from?.id })
+            .catch(() => browser.tabs.create(page));
+    // The tab alone goes unseen while another app is in front.
+    if (!focus.focused) {
+      // Missing unless the permission was given.
+      await browser.notifications
+        ?.create("stand", {
+          type: "basic",
+          iconUrl: browser.runtime.getURL("/icon/128.png"),
+          title: "Time to stand up",
+          message: `That was ${settings.stand.minutes} minutes of sitting. Walk a little, your back will like it.`,
+        })
+        .catch(console.error);
+      if (settings.stand.forward && tab?.windowId !== undefined)
+        await browser.windows.update(tab.windowId, { focused: true }).catch(console.error);
+    }
+    return tab?.id ?? open;
+  }
+  // The API only appears once its permission is given, which can happen at any time.
+  let listening = false;
+  function listenForClicks() {
+    if (listening || !browser.notifications) return;
+    listening = true;
+    browser.notifications.onClicked.addListener((id) => {
+      if (id !== "stand") return;
+      void serialize(async () => {
+        await browser.notifications.clear(id);
+        const { stand } = await browser.storage.session.get("stand");
+        const open = (stand as Sitting | undefined)?.tab;
+        if (open === undefined) return;
+        const tab = await browser.tabs.update(open, { active: true });
+        if (tab) await browser.windows.update(tab.windowId, { focused: true });
+      });
+    });
+  }
   const run = () => {
     void serialize(reconcile);
+    void serialize(watchSitting);
   };
   browser.runtime.onMessage.addListener((message, sender) =>
     serialize(async () => {
+      if (sender.url === standUrl() && sender.tab?.id !== undefined) {
+        const { settings } = await state();
+        const { stand } = await browser.storage.session.get("stand");
+        // Skipping leaves the count alone: it started over when the page opened.
+        const sat = { stood: 0, snooze: (settings.stand.minutes - SNOOZE_MINUTES) * 60000 }[
+          message?.type as string
+        ];
+        if (stand && sat !== undefined)
+          await browser.storage.session.set({
+            stand: { ...(stand as Sitting), sat, seen: Date.now(), away: undefined },
+          });
+        await closePage(sender.tab.id);
+        return;
+      }
       if (
         sender.tab?.id === undefined ||
         !sender.url?.startsWith(gateUrl("")) ||
@@ -483,6 +605,8 @@ export default defineBackground(() => {
     if (area === "local" && changes.settings) run();
   });
   browser.permissions.onRemoved.addListener(run);
+  browser.permissions.onAdded.addListener(listenForClicks);
+  listenForClicks();
   browser.runtime.onInstalled.addListener(({ reason }) => {
     if (reason === "install") void browser.runtime.openOptionsPage();
   });
@@ -491,11 +615,18 @@ export default defineBackground(() => {
       await browser.storage.session.clear();
       await reconcile();
     });
+    void serialize(watchSitting);
   });
   run();
 });
 
 const gateUrl = (url: string) => browser.runtime.getURL("/gate.html") + "#" + url;
+// Firefox on Linux often only notices input in its own windows (always on Wayland, except GNOME),
+// so work in another app looks the same as nobody being there.
+const blind = async () =>
+  browser.runtime.getURL("/").startsWith("moz-extension:") &&
+  (await browser.runtime.getPlatformInfo()).os === "linux";
+const standUrl = () => browser.runtime.getURL("/stand.html");
 
 // Whether the rules as saved would let a site through, though today's still don't.
 function allowed(settings: Settings, id: string, usage: Usage) {

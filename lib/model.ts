@@ -8,6 +8,8 @@ export const KEEP_DAYS = 90;
 export const WATCH_DAYS = 3;
 export const VISITS = [5, 15, 30];
 export const MORE_MINUTES = 5;
+export const STAND_MIN = 10;
+export const STAND_MAX = 240;
 
 export type Policy = {
   mode: "track" | "limit" | "block";
@@ -37,6 +39,12 @@ export type Entry = {
 };
 export const nudges = ["breathe", "elsewhere", "feeling", "duration"] as const;
 export type Nudge = (typeof nudges)[number];
+export type Stand = {
+  on: boolean;
+  minutes: number;
+  // Tries to raise the browser over other apps when it is time.
+  forward: boolean;
+};
 export type Settings = {
   version: 1;
   sites: Site[];
@@ -45,6 +53,7 @@ export type Settings = {
   alternatives: string[];
   show: { badge: boolean; page: boolean };
   inherit: boolean;
+  stand: Stand;
   held?: { day: string; sites: Site[] };
   nap?: { from: string; to: string };
 };
@@ -77,6 +86,7 @@ export const defaults: Settings = {
   ],
   show: { badge: true, page: false },
   inherit: true,
+  stand: { on: false, minutes: 45, forward: false },
 };
 export function normalize(input: string) {
   const u = new URL(input.includes("://") ? input : `https://${input}`);
@@ -240,6 +250,7 @@ export function validateSettings(value: unknown): Settings {
   s.alternatives ??= [...defaults.alternatives];
   s.show ??= { ...defaults.show };
   s.inherit ??= defaults.inherit;
+  s.stand ??= { ...defaults.stand };
   if (
     s.version !== 1 ||
     !Array.isArray(s.sites) ||
@@ -251,6 +262,11 @@ export function validateSettings(value: unknown): Settings {
     typeof s.show?.badge !== "boolean" ||
     typeof s.show.page !== "boolean" ||
     typeof s.inherit !== "boolean" ||
+    typeof s.stand.on !== "boolean" ||
+    typeof s.stand.forward !== "boolean" ||
+    !Number.isFinite(s.stand.minutes) ||
+    s.stand.minutes < STAND_MIN ||
+    s.stand.minutes > STAND_MAX ||
     (s.nap && !(dayKey.test(s.nap.from) && dayKey.test(s.nap.to))) ||
     (s.held && !(dayKey.test(s.held.day) && Array.isArray(s.held.sites))) ||
     !["background", "surface", "text", "accent"].every((k) => hexColor.test(s.colors[k] ?? ""))

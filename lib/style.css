@@ -245,6 +245,20 @@ pre {
   margin: 24px 0 12px;
   text-wrap: balance;
 }
+/* ── time to stand up ── */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 24px 40px;
+  width: 100%;
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+  text-align: left;
+}
+.cards h2 {
+  margin-bottom: 8px;
+}
 /* Short windows need the room for the buttons. */
 @media (max-height: 820px) {
   .bubble {
